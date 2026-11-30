@@ -1,0 +1,5 @@
+# sync.sh 가 복사한 앱 lib 사본과 빌드 부산물
+/lib/
+.dart_tool/
+build/
+pubspec.lock

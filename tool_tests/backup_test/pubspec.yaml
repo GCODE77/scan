@@ -1,0 +1,9 @@
+name: backup_test
+description: 북스캔 순수 Dart 코드의 PC 시험 (flutter test 가 OpenCV 때문에 안 돌아서 따로 둔다)
+publish_to: none
+environment:
+  sdk: ^3.5.0
+dependencies:
+  archive: ^4.0.7
+dev_dependencies:
+  test: ^1.25.0

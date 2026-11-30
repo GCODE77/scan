@@ -175,13 +175,14 @@ class _DocumentScreenState extends State<DocumentScreen> {
       // 글자 검색 PDF나 TXT는 OCR이 끝나야 한다
       final needOcr = o.formats.contains(SaveFormat.txt) ||
           o.formats.contains(SaveFormat.docx) ||
-          (o.formats.contains(SaveFormat.pdf) && o.searchable);
+          (o.formats.contains(SaveFormat.pdf) && o.searchable) ||
+          (target == SaveTarget.print && o.searchable);
       if (needOcr && targets.any((p) => p.ocr == null)) {
         setState(() => _busyText = '글자 인식 마무리 중…');
         _runOcr();
         await _ocrQueue;
       }
-      setState(() => _busyText = '저장 파일 만드는 중…');
+      setState(() => _busyText = target == SaveTarget.print ? '인쇄 준비 중…' : '저장 파일 만드는 중…');
       final msg = await runSave(targets, o, target);
       if (msg != null) {
         messenger.showSnackBar(SnackBar(
@@ -192,7 +193,8 @@ class _DocumentScreenState extends State<DocumentScreen> {
         ])));
       }
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('저장 실패: $e')));
+      messenger.showSnackBar(SnackBar(
+          content: Text(target == SaveTarget.print ? '인쇄를 준비하지 못했어요. 다시 시도해 주세요.' : '저장 실패: $e')));
     } finally {
       if (mounted) {
         setState(() {

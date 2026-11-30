@@ -14,6 +14,9 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:share_plus/share_plus.dart';
 
 import 'ocr.dart';
+import 'output_calc.dart';
+import 'package:printing/printing.dart';
+import 'watermark_render.dart';
 import 'text_export.dart';
 import 'pdf_crypt.dart';
 import 'scanner.dart';
@@ -23,7 +26,7 @@ enum SaveFormat { pdf, jpg, png, txt, docx, longImage }
 
 enum SaveQuality { high, standard, small }
 
-enum SaveTarget { device, gallery, share }
+enum SaveTarget { device, gallery, share, print }
 
 const _formatInfo = {
   SaveFormat.pdf: (Icons.picture_as_pdf_rounded, 'PDF', '문서 한 개로'),
@@ -56,6 +59,9 @@ class SaveOptions {
   bool pageNumbers = false;
   String? watermark; // 비어 있으면 없음
   String? password; // 비어 있으면 암호 없음
+
+  /// ZIP 암호 (비어 있으면 암호 없는 ZIP)
+  String? zipPassword;
 
   /// TXT·DOCX 에 문서 메모와 페이지 메모를 넣을지 (메모가 있을 때만 의미가 있다)
   bool includeMemo = true;
@@ -112,7 +118,7 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
   await _SavePrefs.load(o);
   if (!context.mounted) return null;
   final nameCtl = TextEditingController(text: o.name);
-  final pwCtl = TextEditingController(), wmCtl = TextEditingController(text: '사본');
+  final pwCtl = TextEditingController(), zipPwCtl = TextEditingController(), wmCtl = TextEditingController(text: '사본');
   var usePw = false, useWm = false;
 
   // 예상 용량: 가운데쯤 크기의 페이지 한 장을 화질 단계마다 실제로 인코딩해 보고 전체로 늘린다 (시트는 바로 열린다)
@@ -134,6 +140,7 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
         builder: (_, pr, _) => StatefulBuilder(builder: (sheet, set) {
       final hasPdf = o.formats.contains(SaveFormat.pdf);
       const imageFormats = {SaveFormat.jpg, SaveFormat.png, SaveFormat.longImage};
+      final hasImage = o.formats.any(imageFormats.contains);
       final count = o.onlySelected ? selected : total;
       // ZIP 스위치가 보이는 경우: 파일이 여러 개가 될 때
       final zipVisible = o.formats.length > 1 ||
@@ -166,8 +173,9 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
       void go(SaveTarget t) {
         if (!zipVisible) o.zip = false; // 안 보이는 ZIP 설정(지난 설정)이 남아 동작을 바꾸지 않게
         o.name = nameCtl.text.trim().isEmpty ? o.name : nameCtl.text.trim();
-        o.password = usePw && pwCtl.text.isNotEmpty ? pwCtl.text : null;
-        o.watermark = useWm && wmCtl.text.trim().isNotEmpty ? wmCtl.text.trim() : null;
+        o.password = normalizePassword(usePw, pwCtl.text);
+        o.zipPassword = o.zip && zipVisible ? normalizePassword(true, zipPwCtl.text) : null;
+        o.watermark = normalizeWatermark(useWm, wmCtl.text);
         _SavePrefs.save(o);
         Navigator.pop(sheet, (o, t));
       }
@@ -286,19 +294,6 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('워터마크'),
-                    subtitle: const Text('페이지 가운데 흐린 글자', style: TextStyle(color: AppColors.muted)),
-                    value: useWm,
-                    onChanged: (v) => set(() => useWm = v),
-                  ),
-                  if (useWm)
-                    TextField(
-                      controller: wmCtl,
-                      decoration: const InputDecoration(
-                          labelText: '워터마크 글자', prefixIcon: Icon(Icons.water_drop_outlined)),
-                    ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
                     title: const Text('암호 걸기'),
                     subtitle: const Text('열 때 암호를 물어요 (영문·숫자)', style: TextStyle(color: AppColors.muted)),
                     value: usePw,
@@ -314,6 +309,22 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                           labelText: '암호 (영문·숫자·기호)', prefixIcon: Icon(Icons.lock_outline_rounded)),
                     ),
                 ],
+                if (hasPdf || hasImage) ...[
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('워터마크'),
+                    subtitle: Text(hasImage ? '페이지 가운데 흐린 글자 (PDF·사진)' : '페이지 가운데 흐린 글자',
+                        style: const TextStyle(color: AppColors.muted)),
+                    value: useWm,
+                    onChanged: (v) => set(() => useWm = v),
+                  ),
+                  if (useWm)
+                    TextField(
+                      controller: wmCtl,
+                      decoration: const InputDecoration(
+                          labelText: '워터마크 글자', prefixIcon: Icon(Icons.water_drop_outlined)),
+                    ),
+                ],
                 if (zipVisible)
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -321,6 +332,17 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                     subtitle: const Text('파일이 여러 개일 때 한 파일로', style: TextStyle(color: AppColors.muted)),
                     value: o.zip,
                     onChanged: (v) => set(() => o.zip = v),
+                  ),
+                if (zipVisible && o.zip)
+                  TextField(
+                    controller: zipPwCtl,
+                    obscureText: true,
+                    keyboardType: TextInputType.visiblePassword,
+                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[!-~]'))],
+                    decoration: const InputDecoration(
+                        labelText: 'ZIP 암호 (비우면 암호 없음)',
+                        helperText: '영문·숫자·기호. 윈도우 기본 압축 풀기로는 안 열릴 수 있어요',
+                        prefixIcon: Icon(Icons.lock_outline_rounded)),
                   ),
                 if (selected > 0 && selected < total)
                   SwitchListTile(
@@ -336,6 +358,15 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                     child: Text('사진은 갤러리에, PDF·TXT는 저장 위치를 물어보고 저장해요',
                         style: TextStyle(color: AppColors.muted, fontSize: 12)),
                   ),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.print_rounded),
+                    label: const Text('인쇄'),
+                    onPressed: () => go(SaveTarget.print),
+                  ),
+                ),
+                const SizedBox(height: 10),
                 Row(children: [
                   Expanded(
                     child: OutlinedButton.icon(
@@ -427,6 +458,29 @@ class _FormatCard extends StatelessWidget {
 /// 형식을 여러 개 고르면 한 번에 모두 만든다.
 Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) async {
   final (_, maxSide, quality) = _qualityInfo[o.quality]!;
+
+  // 인쇄: 저장 설정을 따르되 암호만 빼고 PDF 한 개를 만들어 인쇄 창으로 보낸다
+  if (target == SaveTarget.print) {
+    final ps = toPrintSettings(
+        a4: o.a4, pageNumbers: o.pageNumbers, watermark: o.watermark, searchable: o.searchable);
+    final po = SaveOptions()
+      ..name = o.name
+      ..quality = o.quality
+      ..a4 = ps.a4
+      ..pageNumbers = ps.pageNumbers
+      ..watermark = ps.watermark
+      ..searchable = ps.searchable
+      ..password = ps.password;
+    final pdf = await _buildPdf(pages, po, maxSide, quality);
+    await Printing.layoutPdf(name: o.name, onLayout: (_) async => pdf);
+    return null;
+  }
+
+  // 사진 워터마크: 켰을 때만 페이지 사진을 새로 만든다 (끄면 이전과 같은 바이트가 그대로 나간다)
+  var photoJpgs = [for (final p in pages) p.jpg];
+  if (o.watermark != null && o.formats.any((f) => f == SaveFormat.jpg || f == SaveFormat.png || f == SaveFormat.longImage)) {
+    photoJpgs = await _stampPhotos(photoJpgs, o.watermark!);
+  }
   final outs = <(String, Uint8List, String)>[]; // 이름, 내용, mime
 
   for (final f in SaveFormat.values) {
@@ -446,7 +500,7 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
         ));
 
       case SaveFormat.longImage:
-        final long = await compute(stitchLong, ([for (final p in pages) p.jpg], quality));
+        final long = await compute(stitchLong, (photoJpgs, quality));
         outs.add(('${o.name}_long.jpg', long, 'image/jpeg'));
 
       case SaveFormat.jpg:
@@ -456,10 +510,10 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
           // 배경을 제거한 페이지는 PNG에서 투명 배경 (JPG·PDF는 흰 배경)
           final cut = pages[i].cutMask;
           final bytes = ext == 'png' && cut != null
-              ? await compute(cutoutPng, (pages[i].jpg, cut, pages[i].quarterTurns, maxSide))
+              ? await compute(cutoutPng, (photoJpgs[i], cut, pages[i].quarterTurns, maxSide))
               : maxSide == null && ext == 'jpg'
-                  ? pages[i].jpg
-                  : await compute(transcode, (pages[i].jpg, ext, maxSide, quality));
+                  ? photoJpgs[i]
+                  : await compute(transcode, (photoJpgs[i], ext, maxSide, quality));
           final suffix = pages.length == 1 ? '' : '_${(i + 1).toString().padLeft(3, '0')}';
           outs.add(('${o.name}$suffix.$ext', bytes, ext == 'jpg' ? 'image/jpeg' : 'image/png'));
         }
@@ -471,9 +525,15 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
     for (final (name, bytes, _) in outs) {
       zip.addFile(ArchiveFile.bytes(name, bytes));
     }
+    // 암호가 있으면 AES 암호 ZIP
+    final zipPw = o.zipPassword;
     outs
       ..clear()
-      ..add(('${o.name}.zip', Uint8List.fromList(ZipEncoder().encode(zip)), 'application/zip'));
+      ..add((
+        '${o.name}.zip',
+        Uint8List.fromList(ZipEncoder(password: zipPw == null || zipPw.isEmpty ? null : zipPw).encode(zip)),
+        'application/zip'
+      ));
   }
 
   if (target == SaveTarget.share) {
@@ -507,6 +567,26 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
     if (photos > 0) '사진 $photos장(갤러리 BookScan 앨범)',
   ];
   return parts.isEmpty ? null : '${parts.join(' + ')} 저장 완료';
+}
+
+/// 페이지 사진마다 워터마크를 얹는다. 글자는 메인 isolate에서 투명 PNG로 한 번 그리고,
+/// 합성은 stampPage(서명 합성과 같은 방식)가 compute 안에서 한다.
+Future<List<Uint8List>> _stampPhotos(List<Uint8List> jpgs, String text) async {
+  final wm = await renderWatermarkPng(text);
+  if (wm == null) return jpgs;
+  final out = <Uint8List>[];
+  for (final j in jpgs) {
+    final d = _jpegSize(j);
+    final st = d == null
+        ? null
+        : watermarkStamp(pageW: d.$1, pageH: d.$2, pngW: wm.width, pngH: wm.height, refFont: wm.refFont);
+    if (st == null) {
+      out.add(j);
+      continue;
+    }
+    out.add(await compute(stampPage, (j, [(wm.png, st.left, st.top, st.width, st.height, 0)])));
+  }
+  return out;
 }
 
 /// 내보낼 글자 (OCR 글자와 페이지 메모). 조립은 text_export.dart 의 순수 함수가 한다.
