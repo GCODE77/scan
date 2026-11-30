@@ -1,7 +1,7 @@
 # 북스캔 — 세션 핸드오프
 
 - 최종 갱신: 2026-11-02
-- 배포된 최신: **v0.32.0** (https://github.com/GCODE77/scan/releases/latest) — 2026-11-03 배포
+- 배포된 최신: **v0.33.0** (https://github.com/GCODE77/scan/releases/latest) — 2026-11-03 배포
 - 저작권: © 2026 GLORY KIM
 - 저장소: GCODE77/scan (main). 앱은 이 저장소의 최신 릴리스를 확인해 스스로 업데이트한다.
 
@@ -75,7 +75,8 @@
 
 ## 6. 현재 상태와 다음 할 일
 
-- **v0.32.0 (배포 완료)**: 계획 4단계. 인쇄(printing 5.15.1, 저장 시트 설정 따름·암호 제외), 사진 워터마크(JPG·PNG·긴 사진, 끄면 출력 동일), 암호 ZIP(WinZip AES-256, 윈도우 기본 해제 미확인). APK 72,347,151바이트.
+- **v0.33.0 (배포 완료)**: 계획 5단계. 저장 시트 '배치'(기본/콜라주 2·4·6·9장/ID 카드 85.6×54mm). 순수 좌표 `layout_calc.dart`, PDF `layout_pdf.dart`, JPG `layout_render.dart`. output_test 34개, ID 카드 PDF 실측 오차 0.000mm. 알려진 약점: measure_pdf.py 의 콜라주 장수 검사가 잘못된 N 에도 PASS(좌표는 단위 테스트로 검사). APK 72,478,219바이트.
+- v0.32.0 (배포 완료): 계획 4단계. 인쇄(printing 5.15.1, 저장 시트 설정 따름·암호 제외), 사진 워터마크(JPG·PNG·긴 사진, 끄면 출력 동일), 암호 ZIP(WinZip AES-256, 윈도우 기본 해제 미확인). APK 72,347,151바이트.
 - **PC 테스트는 프로젝트 안 `tool_tests/`(store_test 129, backup_test 19, output_test)에 영구 보관**. 임시 폴더에 두었다가 2026-12-01 정리로 사라진 적 있음. **빌드 복사본은 `C:ookscan_build`**(로그 `build.log` 그 안), 분석은 `%TEMP%/claude/scan_chk`(지워지면 다시 만들기).
 - v0.31.0 (배포 완료): 계획 3단계. 태그(DocData.tags), 문서·페이지 메모(memo, 있을 때만 기록), 본문 검색(Store.list가 OCR 글자를 이어 붙여 보관), 검색 결과에서 선택 모드, '지금 인식'. store_test 110개(견본 15종). APK 72,281,243바이트.
 - v0.30.0 (배포 완료): 계획 2단계. 저장 코드 직렬화 분리(동작 변화 없음, 합성 견본 12종 문자열 일치), setFolder·shrinkOriginals도 저장 줄·바꿔치기 쓰기, 첫 실행 보호 복사. 실제 문서 견본 없이 진행(오너 지시). 파일 입출력은 PC 시험 불가, 폰 확인 필요. APK 72,215,535바이트(v0.29.0과 같은 크기, libapp.so 해시는 다름).

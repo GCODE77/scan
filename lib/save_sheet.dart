@@ -13,6 +13,9 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:share_plus/share_plus.dart';
 
+import 'layout_calc.dart';
+import 'layout_pdf.dart';
+import 'layout_render.dart';
 import 'ocr.dart';
 import 'output_calc.dart';
 import 'package:printing/printing.dart';
@@ -25,6 +28,9 @@ import 'theme.dart';
 enum SaveFormat { pdf, jpg, png, txt, docx, longImage }
 
 enum SaveQuality { high, standard, small }
+
+/// 페이지를 놓는 방식: 기본(페이지마다 한 장), 콜라주(A4 한 장에 여러 페이지), ID 카드(앞·뒤를 실제 크기로)
+enum PageLayout { normal, collage, idCard }
 
 enum SaveTarget { device, gallery, share, print }
 
@@ -51,6 +57,10 @@ class SaveOptions {
   bool a4 = false;
   bool searchable = true;
   bool onlySelected = true;
+
+  /// 배치. 콜라주는 PDF·JPG, ID 카드는 PDF만 만든다. 기억해 두지 않는 한 번짜리 선택.
+  PageLayout layout = PageLayout.normal;
+  int collageN = 4;
 
   /// 파일이 여러 개일 때 ZIP 하나로 묶기
   bool zip = false;
@@ -149,7 +159,29 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
       final imagesOnly = !(o.zip && zipVisible) && o.formats.every(imageFormats.contains);
 
       // ── 예상 용량 ──
-      final targets = o.onlySelected && selected > 0 ? [for (final p in pages) if (selectedPages.contains(p)) p] : pages;
+      final picked = o.onlySelected && selected > 0 ? [for (final p in pages) if (selectedPages.contains(p)) p] : pages;
+      final isLayout = o.layout != PageLayout.normal;
+      // ID 카드는 앞의 2장(앞면·뒷면)만 쓴다
+      final targets = o.layout == PageLayout.idCard && picked.length > 2 ? picked.take(2).toList() : picked;
+      final visibleFormats = switch (o.layout) {
+        PageLayout.normal => SaveFormat.values,
+        PageLayout.collage => const [SaveFormat.pdf, SaveFormat.jpg],
+        PageLayout.idCard => const [SaveFormat.pdf],
+      };
+      String? layoutHint;
+      var cropWarn = false;
+      if (o.layout == PageLayout.collage) {
+        final sheets = collageChunks(targets.length, o.collageN).length;
+        layoutHint = '${o.collageN}장씩 A4 한 장에 모아요 (A4 $sheets장)';
+      } else if (o.layout == PageLayout.idCard) {
+        layoutHint = '앞면·뒷면을 실제 크기(85.6×54mm)로 A4에 놓아요. 100%로 인쇄하세요'
+            '${picked.length > 2 ? ' · 앞의 2페이지만 써요' : picked.length == 1 ? ' · 앞면만 나와요' : ''}';
+        final boxes = idCardBoxes();
+        for (var i = 0; i < targets.length && i < 2; i++) {
+          final d = _jpegSize(targets[i].jpg);
+          if (d != null && idCardFit(d.$1, d.$2, boxes[i]).needsCrop) cropWarn = true;
+        }
+      }
       final est = _SizeEstimate(pr, targets, o);
       final ocrPending = targets.any((p) => p.ocr == null);
       String sizeLabel(SaveFormat f) {
@@ -175,8 +207,9 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
         o.name = nameCtl.text.trim().isEmpty ? o.name : nameCtl.text.trim();
         o.password = normalizePassword(usePw, pwCtl.text);
         o.zipPassword = o.zip && zipVisible ? normalizePassword(true, zipPwCtl.text) : null;
-        o.watermark = normalizeWatermark(useWm, wmCtl.text);
-        _SavePrefs.save(o);
+        o.watermark = o.layout == PageLayout.normal ? normalizeWatermark(useWm, wmCtl.text) : null;
+        _applyLayoutFormats(o);
+        if (o.layout == PageLayout.normal) _SavePrefs.save(o);
         Navigator.pop(sheet, (o, t));
       }
 
@@ -202,7 +235,7 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                 const SizedBox(height: 18),
                 Text('저장하기', style: Theme.of(sheet).textTheme.titleLarge),
                 const SizedBox(height: 4),
-                Text('$count페이지', style: const TextStyle(color: AppColors.muted)),
+                Text('${isLayout ? targets.length : count}페이지', style: const TextStyle(color: AppColors.muted)),
                 const SizedBox(height: 20),
                 TextField(
                   controller: nameCtl,
@@ -210,9 +243,47 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                       labelText: '파일 이름', prefixIcon: Icon(Icons.edit_outlined)),
                 ),
                 const SizedBox(height: 22),
+                const _Label('배치'),
+                SegmentedButton<PageLayout>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: PageLayout.normal, label: Text('기본')),
+                    ButtonSegment(value: PageLayout.collage, label: Text('콜라주')),
+                    ButtonSegment(value: PageLayout.idCard, label: Text('ID 카드')),
+                  ],
+                  selected: {o.layout},
+                  onSelectionChanged: (v) => set(() {
+                    o.layout = v.first;
+                    _applyLayoutFormats(o);
+                  }),
+                ),
+                if (o.layout == PageLayout.collage)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Wrap(spacing: 8, children: [
+                      for (final n in kCollageCounts)
+                        ChoiceChip(
+                          label: Text('$n장'),
+                          selected: o.collageN == n,
+                          onSelected: (_) => set(() => o.collageN = n),
+                        ),
+                    ]),
+                  ),
+                if (layoutHint != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(layoutHint, style: const TextStyle(color: AppColors.muted, fontSize: 12.5)),
+                  ),
+                if (cropWarn)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: Text('사진이 카드와 비율이 달라요. 카드 크기로 인쇄하려면 영역 자르기로 카드만 남기세요',
+                        style: TextStyle(color: AppColors.accent, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                  ),
+                const SizedBox(height: 22),
                 const _Label('형식 (여러 개 선택 가능)'),
                 Wrap(spacing: 8, runSpacing: 8, children: [
-                  for (final f in SaveFormat.values)
+                  for (final f in visibleFormats)
                     SizedBox(
                       width: (MediaQuery.of(sheet).size.width - 44 - 16) / 3,
                       child: _FormatCard(
@@ -267,7 +338,7 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                     onSelectionChanged: (v) => set(() => o.quality = v.first),
                   ),
                 ],
-                if (hasPdf) ...[
+                if (hasPdf && !isLayout) ...[
                   const SizedBox(height: 12),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -292,6 +363,8 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                     value: o.pageNumbers,
                     onChanged: (v) => set(() => o.pageNumbers = v),
                   ),
+                ],
+                if (hasPdf) ...[
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('암호 걸기'),
@@ -309,7 +382,7 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                           labelText: '암호 (영문·숫자·기호)', prefixIcon: Icon(Icons.lock_outline_rounded)),
                     ),
                 ],
-                if (hasPdf || hasImage) ...[
+                if ((hasPdf || hasImage) && !isLayout) ...[
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('워터마크'),
@@ -458,6 +531,8 @@ class _FormatCard extends StatelessWidget {
 /// 형식을 여러 개 고르면 한 번에 모두 만든다.
 Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) async {
   final (_, maxSide, quality) = _qualityInfo[o.quality]!;
+  _applyLayoutFormats(o);
+  if (o.layout == PageLayout.idCard && pages.length > 2) pages = pages.take(2).toList();
 
   // 인쇄: 저장 설정을 따르되 암호만 빼고 PDF 한 개를 만들어 인쇄 창으로 보낸다
   if (target == SaveTarget.print) {
@@ -470,8 +545,12 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
       ..pageNumbers = ps.pageNumbers
       ..watermark = ps.watermark
       ..searchable = ps.searchable
-      ..password = ps.password;
-    final pdf = await _buildPdf(pages, po, maxSide, quality);
+      ..password = ps.password
+      ..layout = o.layout
+      ..collageN = o.collageN;
+    final pdf = o.layout == PageLayout.normal
+        ? await _buildPdf(pages, po, maxSide, quality)
+        : await _buildLayoutPdf(pages, po, maxSide, quality);
     await Printing.layoutPdf(name: o.name, onLayout: (_) async => pdf);
     return null;
   }
@@ -487,7 +566,13 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
     if (!o.formats.contains(f)) continue;
     switch (f) {
       case SaveFormat.pdf:
-        outs.add(('${o.name}.pdf', await _buildPdf(pages, o, maxSide, quality), 'application/pdf'));
+        outs.add((
+          '${o.name}.pdf',
+          o.layout == PageLayout.normal
+              ? await _buildPdf(pages, o, maxSide, quality)
+              : await _buildLayoutPdf(pages, o, maxSide, quality),
+          'application/pdf'
+        ));
 
       case SaveFormat.txt:
         outs.add(('${o.name}.txt', _txtBytes(pages, o), 'text/plain'));
@@ -502,6 +587,16 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
       case SaveFormat.longImage:
         final long = await compute(stitchLong, (photoJpgs, quality));
         outs.add(('${o.name}_long.jpg', long, 'image/jpeg'));
+
+      case SaveFormat.jpg when o.layout == PageLayout.collage:
+        // 콜라주: n장씩 A4 한 장 JPG로
+        final chunks = collageChunks(pages.length, o.collageN);
+        for (var i = 0; i < chunks.length; i++) {
+          final (a, b) = chunks[i];
+          final bytes = await compute(collageJpg, (photoJpgs.sublist(a, b), o.collageN, maxSide, quality));
+          final suffix = chunks.length == 1 ? '' : '_${(i + 1).toString().padLeft(3, '0')}';
+          outs.add(('${o.name}_collage$suffix.jpg', bytes, 'image/jpeg'));
+        }
 
       case SaveFormat.jpg:
       case SaveFormat.png:
@@ -631,12 +726,30 @@ class _SizeEstimate {
 
     switch (f) {
       case SaveFormat.jpg:
+        if (o.layout == PageLayout.collage) {
+          // 콜라주 JPG: A4 캔버스 픽셀 x (사진이 차지하는 비율) x (샘플의 픽셀당 바이트), 장수만큼
+          final (cw, ch) = collageCanvasPx(maxSide);
+          final bpp = pr['jpg$qi']! / math.max(1, outPix(pr['cols']!, pr['rows']!));
+          var sum = 0.0;
+          for (final (a, b) in collageChunks(pages.length, o.collageN)) {
+            final cells = collageLayout([
+              for (final p in pages.sublist(a, b)) _jpegSize(p.jpg) ?? (pr['cols']!, pr['rows']!),
+            ], o.collageN);
+            final fill = cells.fold<double>(0, (s, c) => s + (c == null ? 0 : c.w * c.h)) / (kA4W * kA4H);
+            sum += bpp * cw * ch * fill;
+          }
+          return sum.round();
+        }
         return _scaled(pr['jpg$qi']!, outPix, pr).round();
       case SaveFormat.png:
         return _scaled(pr['png$qi']!, outPix, pr).round();
       case SaveFormat.pdf:
         // 사진 + 글자 인식 층·글꼴(부분 내장)은 작다: 약 12KB + 쪽당 1.5KB (실측)
-        final extra = o.searchable ? 12000 + 1500 * pages.length : 4000 + 300 * pages.length;
+        final extra = o.layout != PageLayout.normal
+            ? 4000 + 300 * pages.length // 콜라주·ID 카드 PDF에는 글자 인식 층이 없다
+            : o.searchable
+                ? 12000 + 1500 * pages.length
+                : 4000 + 300 * pages.length;
         return (_scaled(pr['jpg$qi']!, outPix, pr) + extra).round();
       case SaveFormat.longImage:
         // 폭 1200으로 이어 붙이고, 너무 길면 전체 높이 3만 픽셀 안으로 줄인다 (stitchLong과 같다)
@@ -704,6 +817,32 @@ class _SizeEstimate {
 Uint8List _buildDocx(List<ScanPage> pages, SaveOptions o) {
   final ex = _exportPages(pages);
   return buildDocxBytes(ex, docMemo: o.docMemo, includeMemo: o.includeMemo && hasAnyMemo(o.docMemo, ex));
+}
+
+/// 배치에 맞지 않는 형식을 뺀다: 콜라주는 PDF·JPG만, ID 카드는 PDF만 (비면 PDF).
+void _applyLayoutFormats(SaveOptions o) {
+  final allowed = switch (o.layout) {
+    PageLayout.normal => SaveFormat.values.toSet(),
+    PageLayout.collage => {SaveFormat.pdf, SaveFormat.jpg},
+    PageLayout.idCard => {SaveFormat.pdf},
+  };
+  o.formats = o.formats.intersection(allowed);
+  if (o.formats.isEmpty) o.formats = {SaveFormat.pdf};
+}
+
+/// 콜라주·ID 카드 PDF. 사진 배치는 layout_calc.dart, PDF 조립은 layout_pdf.dart (둘 다 순수 파일).
+Future<Uint8List> _buildLayoutPdf(List<ScanPage> pages, SaveOptions o, int? maxSide, int quality) async {
+  final jpgs = [
+    for (final p in pages) maxSide == null ? p.jpg : await compute(transcode, (p.jpg, 'jpg', maxSide, quality)),
+  ];
+  void prepare(pw.Document doc) {
+    if (o.password != null) doc.document.encryption = PdfPasswordEncryption(doc.document, o.password!);
+  }
+
+  final version = o.password != null ? PdfVersion.pdf_1_4 : PdfVersion.pdf_1_5;
+  return o.layout == PageLayout.idCard
+      ? buildIdCardPdf(jpgs, title: o.name, prepare: prepare, version: version)
+      : buildCollagePdf(jpgs, o.collageN, title: o.name, prepare: prepare, version: version);
 }
 
 /// 검색 가능한 PDF: 페이지 사진 위에 OCR 글자를 보이지 않게 겹쳐 넣는다.
