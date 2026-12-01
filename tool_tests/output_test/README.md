@@ -1,4 +1,4 @@
-# output_test: 인쇄·사진 워터마크·암호 ZIP 시험 (v0.32.0)
+# output_test: 인쇄·워터마크·암호 ZIP·표 묶기·xlsx 시험
 
 순수 Dart 패키지. 한글 경로에서는 dart가 깨지므로 ASCII 임시 경로로 복사해서 돌린다.
 

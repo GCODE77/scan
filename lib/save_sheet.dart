@@ -21,11 +21,13 @@ import 'output_calc.dart';
 import 'package:printing/printing.dart';
 import 'watermark_render.dart';
 import 'text_export.dart';
+import 'table_calc.dart';
+import 'xlsx_writer.dart';
 import 'pdf_crypt.dart';
 import 'scanner.dart';
 import 'theme.dart';
 
-enum SaveFormat { pdf, jpg, png, txt, docx, longImage }
+enum SaveFormat { pdf, jpg, png, txt, docx, xlsx, longImage }
 
 enum SaveQuality { high, standard, small }
 
@@ -40,6 +42,7 @@ const _formatInfo = {
   SaveFormat.png: (Icons.photo_rounded, 'PNG', '무손실 사진'),
   SaveFormat.txt: (Icons.notes_rounded, 'TXT', '인식된 글자'),
   SaveFormat.docx: (Icons.description_rounded, 'DOCX', '워드로 편집'),
+  SaveFormat.xlsx: (Icons.table_chart_rounded, 'Excel', '표 (단순한 것만)'),
   SaveFormat.longImage: (Icons.view_day_rounded, '긴 사진', '한 장으로 이어붙임'),
 };
 
@@ -188,7 +191,7 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
         final b = est.bytes(f, o.quality);
         if (b == null) return '계산 중…';
         // 글자 인식이 덜 끝났으면 TXT·DOCX는 더 커질 수 있다
-        final more = ocrPending && (f == SaveFormat.txt || f == SaveFormat.docx);
+        final more = ocrPending && (f == SaveFormat.txt || f == SaveFormat.docx || f == SaveFormat.xlsx);
         return '약 ${_fmtSize(b)}${more ? '+' : ''}';
       }
 
@@ -308,6 +311,12 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                         style: const TextStyle(color: AppColors.accent, fontSize: 13, fontWeight: FontWeight.w700));
                   }),
                 ),
+                if (o.formats.contains(SaveFormat.xlsx))
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: Text('Excel(표): 단순한 표만 잘 됩니다. 페이지마다 시트 한 장이에요',
+                        style: TextStyle(color: AppColors.muted, fontSize: 12.5)),
+                  ),
                 if ((o.formats.contains(SaveFormat.txt) || o.formats.contains(SaveFormat.docx)) &&
                     hasAnyMemo(o.docMemo, _exportPages(targets)))
                   SwitchListTile(
@@ -318,7 +327,7 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                     value: o.includeMemo,
                     onChanged: (v) => set(() => o.includeMemo = v),
                   ),
-                if (o.formats.any((f) => f != SaveFormat.txt && f != SaveFormat.docx)) ...[
+                if (o.formats.any((f) => f != SaveFormat.txt && f != SaveFormat.docx && f != SaveFormat.xlsx)) ...[
                   const SizedBox(height: 22),
                   const _Label('화질'),
                   SegmentedButton<SaveQuality>(
@@ -584,6 +593,13 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
           'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
         ));
 
+      case SaveFormat.xlsx:
+        outs.add((
+          '${o.name}.xlsx',
+          _buildXlsx(pages),
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        ));
+
       case SaveFormat.longImage:
         final long = await compute(stitchLong, (photoJpgs, quality));
         outs.add(('${o.name}_long.jpg', long, 'image/jpeg'));
@@ -700,7 +716,7 @@ String _fmtSize(int bytes) {
   return '${mb < 10 ? mb.toStringAsFixed(1) : mb.round()} MB';
 }
 
-/// 저장 용량 어림. TXT·DOCX는 인식된 글자로 정확히, 사진 계열은 [probeSizes]로 잰 한 장을 전체 크기에 비례해 늘린다.
+/// 저장 용량 어림. TXT·DOCX·Excel은 인식된 글자로 정확히, 사진 계열은 [probeSizes]로 잰 한 장을 전체 크기에 비례해 늘린다.
 class _SizeEstimate {
   const _SizeEstimate(this.probe, this.pages, this.o);
 
@@ -713,6 +729,7 @@ class _SizeEstimate {
     if (pages.isEmpty) return 0;
     if (f == SaveFormat.txt) return _txtBytes(pages, o).length;
     if (f == SaveFormat.docx) return _buildDocx(pages, o).length;
+    if (f == SaveFormat.xlsx) return _buildXlsx(pages).length;
     final pr = probe;
     if (pr == null) return null;
     final qi = SaveQuality.values.indexOf(q);
@@ -763,6 +780,7 @@ class _SizeEstimate {
         return (_scaled(pr['long$qi']!, (pw, ph) => 1200 * (1200 * ph / pw).round(), pr) * shrink).round();
       case SaveFormat.txt:
       case SaveFormat.docx:
+      case SaveFormat.xlsx:
         return null; // 위에서 처리
     }
   }
@@ -818,6 +836,15 @@ Uint8List _buildDocx(List<ScanPage> pages, SaveOptions o) {
   final ex = _exportPages(pages);
   return buildDocxBytes(ex, docMemo: o.docMemo, includeMemo: o.includeMemo && hasAnyMemo(o.docMemo, ex));
 }
+
+/// OCR 줄 위치로 만든 표(.xlsx). 페이지마다 시트 하나. 글자 인식이 안 된 페이지는 빈 시트.
+Uint8List _buildXlsx(List<ScanPage> pages) => buildXlsxBytes([
+      for (final p in pages)
+        buildTable([
+          for (final l in p.ocr?.lines ?? const <OcrLine>[])
+            TableLine(l.text, l.box.left, l.box.top, l.box.right, l.box.bottom)
+        ])
+    ]);
 
 /// 배치에 맞지 않는 형식을 뺀다: 콜라주는 PDF·JPG만, ID 카드는 PDF만 (비면 PDF).
 void _applyLayoutFormats(SaveOptions o) {
@@ -952,6 +979,7 @@ Future<void> shareDocument(BuildContext context, List<ScanPage> pages, String do
               (SaveFormat.png, Icons.photo_rounded, '사진(PNG)으로', '무손실, 용량 큼'),
               (SaveFormat.txt, Icons.notes_rounded, '글자(TXT)로', '인식된 글자만'),
               (SaveFormat.docx, Icons.description_rounded, '워드(DOCX)로', '인식된 글자를 편집'),
+              (SaveFormat.xlsx, Icons.table_chart_rounded, '엑셀(표)로', '단순한 표만 잘 됩니다'),
               (SaveFormat.longImage, Icons.view_day_rounded, '긴 사진 한 장으로', '페이지를 위아래로 이어붙임'),
             ])
               Padding(

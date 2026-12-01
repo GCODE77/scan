@@ -178,6 +178,7 @@ class _DocumentScreenState extends State<DocumentScreen> {
       // 글자 검색 PDF나 TXT는 OCR이 끝나야 한다
       final needOcr = o.formats.contains(SaveFormat.txt) ||
           o.formats.contains(SaveFormat.docx) ||
+          o.formats.contains(SaveFormat.xlsx) ||
           (o.formats.contains(SaveFormat.pdf) && o.searchable) ||
           (target == SaveTarget.print && o.searchable);
       if (needOcr && targets.any((p) => p.ocr == null)) {

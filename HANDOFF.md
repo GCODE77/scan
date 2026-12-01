@@ -21,6 +21,7 @@
 | `crop_screen.dart` | **윤곽 수정**(점 8개) + 자석(모서리·변) |
 | `scanner.dart` | OpenCV 엔진 전부: 검출, 펴기(`_dewarp`), 필터(`_applyMode`), 자석, 자동 정리, 빛반사, 기울기, 선명도, 긴 사진 |
 | `save_sheet.dart` | 저장 시트(형식 6종 다중 선택, ZIP, 프리셋), `runSave`, PDF/DOCX 생성, 공유 시트 |
+| `table_calc.dart`·`xlsx_writer.dart` | v0.39.0 순수: OCR 줄 상자를 행(세로 겹침)·열(가로 투영 빈 틈)로 묶어 셀 표로 / 셀 표를 xlsx(ZIP+XML, inlineStr, 페이지마다 시트)로. 시험은 `tool_tests/output_test` |
 | `doc_search.dart`·`text_export.dart` | 순수: 태그 다듬기·검색 매칭 / TXT·DOCX 조립(메모 포함). 화면은 `doc_notes_screen.dart` |
 | `annotation_geom.dart`·`annotate_screen.dart` | 주석(M3): 편 이미지 기준 0~1 좌표 레이어 `annotations`(서명 stamps 와 별개), 좌표 변환(회전·영역 자르기·복사본·기울기)과 선 그리기(순수 Dart). 글자 상자 그림은 `ann_<페이지id>_<n>.png`(keep 포함, 백업 자동 포함). 윤곽 다시 펴기 시 확인 후 지움 |
 | `store_codec.dart` | **doc.json 직렬화·keep(남길 파일) 계산 순수 함수.** Store의 save/load/setFolder/shrinkOriginals가 모두 이것을 쓴다. **모르는 키는 버리므로 새 필드는 반드시 여기에 먼저 추가**하고 왕복 검사에 견본을 더할 것. 시험: `%TEMP%/claude/store_test` 에서 `sh sync.sh && dart test`(73개, 합성 견본 12종) |
@@ -75,6 +76,8 @@
 실기기 확인 체크리스트: 저장 시트에서 형식 여러 개(PDF+JPG+DOCX)·ZIP·프리셋 기억 / 긴 사진 / 빛반사 제거(실제 책 사진에서 민감도) / 기울기 보정 / 흐림 경고 임계값(40) / **배경 제거(영수증·명함·물건: 경계 품질, 첫 실행 모델 다운로드 안내, PNG 투명 저장)** / **영역 자르기(회전한 페이지, 복사본, 비율 바로가기)** / 윤곽 수정 8점(좌우 중간점 끌기→펴진 결과) / 변 자석이 엉뚱한 선(글씨·타일 줄눈)에 붙지 않는지 / 갤러리 가져오기→바로 편집 / 편집 "추가하기"+되돌리기 / 옛 문서(윤곽에 bow 없음) 열림.
 
 ## 6. 현재 상태와 다음 할 일
+
+- **v0.39.0 (구현 완료, 빌드·배포 전)**: 계획 10단계 표 → Excel. 저장 형식 'Excel(표)'(`SaveFormat.xlsx`), OCR 안 된 페이지는 빈 시트, 안내 "단순한 표만 잘 됩니다". 괘선 보정 없음(글자 위치만 사용). output_test 50개 통과(table_calc 9, xlsx_writer 7 추가), dart analyze 오류 0. 한계: 병합 셀·괘선 없는 표·많이 기울어진 표·여러 칸을 한 줄로 묶어 읽은 OCR은 틀어짐. 실제 폰 OCR 결과로는 미검증.
 
 - **v0.38.0 (배포 완료)**: 계획 9단계 번역(google_mlkit_translation 0.15.1, 온디바이스, 모델 약 30MB 필요할 때 받기, Q6 변경: 모바일 데이터 허용). 텍스트 추출 시트 '번역', 보관함 ⋮ '번역 언어'(모델 목록·삭제). 묶기는 순수 `translate_text.dart`(store_test 에 15개). **APK 함정**: 번역 AAR 이 x86_64·armeabi-v7a·arm64 .so 를 모두 넣어 103MB가 됐음. `ndk.abiFilters` 는 Flutter 설정에 덮여 무효라 `android/app/build.gradle.kts` 의 `packaging.jniLibs.excludes` 로 arm64 외 제거 → 67.2MB(이전 버전들도 쓰지 않는 다른 CPU용 .so 18.7MB를 싣고 있었음). APK 70,476,822바이트.
 - v0.37.0 (배포 완료): 계획 8단계 다국어 OCR(Q5 변경: 중국어·일본어·데바나가리). **모델은 APK에 묶지 않음**(오너 요청): play-services-mlkit-text-recognition-chinese/japanese/devanagari 16.0.1 + ModuleInstallClient(채널 bookscan/ocr_modules, OcrModules.kt). 한국어는 묶음 그대로(기본 경로 불변). 보관함 ⋮ 'OCR 언어 추가', 문서별 ocrLang(ko 아니면만 기록). APK +17KB(72,562,370바이트). 테스트 빈틈: store_codec.dart 의 DocHeader(목록 머리글) ocrLang 읽기는 왕복 테스트가 안 잡음(목록 표시용, 저장 무관).

@@ -1,4 +1,7 @@
 #!/bin/sh
 # 프로젝트 lib 의 순수 파일을 이 시험 패키지 lib 로 복사한다.
-mkdir -p "$(dirname "$0")/lib"
-cd "$(dirname "$0")" && for f in output_calc layout_calc layout_pdf; do cp ../../lib/$f.dart lib/$f.dart; done && echo synced
+# APP_LIB 환경변수로 프로젝트 lib 위치를 줄 수 있다 (기본: ../../lib).
+D="$(cd "$(dirname "$0")" && pwd)"
+SRC="${APP_LIB:-$D/../../lib}"
+mkdir -p "$D/lib"
+for f in output_calc layout_calc layout_pdf table_calc xlsx_writer text_export; do cp "$SRC/$f.dart" "$D/lib/$f.dart" || exit 1; done && echo synced
