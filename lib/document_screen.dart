@@ -14,7 +14,7 @@ import 'theme.dart';
 /// 바뀔 때마다 기기에 자동 보관된다.
 class DocumentScreen extends StatefulWidget {
   const DocumentScreen(
-      {super.key, required this.doc, this.scanFirst = false, this.galleryFirst = false, this.knownTags = const []});
+      {super.key, required this.doc, this.scanFirst = false, this.galleryFirst = false, this.knownTags = const [], this.sharedPaths});
 
   final ScanDoc doc;
 
@@ -26,6 +26,9 @@ class DocumentScreen extends StatefulWidget {
 
   /// 새 문서를 갤러리 사진으로 시작
   final bool galleryFirst;
+
+  /// 다른 앱의 공유하기로 받은 사진 경로들 (있으면 고르기 대신 이 사진으로 시작)
+  final List<String>? sharedPaths;
 
   @override
   State<DocumentScreen> createState() => _DocumentScreenState();
@@ -136,7 +139,7 @@ class _DocumentScreenState extends State<DocumentScreen> {
     final nav = Navigator.of(context);
     // 갤러리에서 가져오기는 카메라 화면을 거치지 않고 바로 편집 화면으로
     final fresh = gallery
-        ? await pickAndScan(context)
+        ? (widget.sharedPaths != null ? await scanPaths(context, widget.sharedPaths!) : await pickAndScan(context))
         : await nav.push<List<ScanPage>>(MaterialPageRoute(builder: (_) => const CameraScreen()));
     if (fresh != null && fresh.isNotEmpty && mounted) {
       await nav.push(MaterialPageRoute(builder: (_) => EditorScreen(pages: fresh, ocrLang: widget.doc.ocrLang)));

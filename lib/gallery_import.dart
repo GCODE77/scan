@@ -12,6 +12,25 @@ import 'vault_auth.dart';
 Future<List<ScanPage>> pickAndScan(BuildContext context) async {
   final picked = await VaultAuth.external(() => ImagePicker().pickMultiImage(requestFullMetadata: false));
   if (picked.isEmpty || !context.mounted) return [];
+  return scanPaths(context, [for (final f in picked) f.path]);
+}
+
+/// 사진 파일 경로 목록을 자동 인식·펴기까지 해서 페이지로 돌려준다 (진행 창, 실패 수 안내 포함).
+/// 갤러리에서 고른 사진과 다른 앱에서 공유로 받은 사진이 같이 쓴다.
+Future<List<ScanPage>> scanPaths(BuildContext context, List<String> paths) async {
+  scanBusy = true;
+  try {
+    return await _scanPaths(context, paths);
+  } finally {
+    scanBusy = false;
+  }
+}
+
+/// 진행 창이 떠 있거나 곧 뜰 예정이면 true. 공유가 연달아 들어와도 진행 창끼리 엉키지 않게 main 이 기다리는 데 쓴다.
+bool scanBusy = false;
+
+Future<List<ScanPage>> _scanPaths(BuildContext context, List<String> paths) async {
+  if (paths.isEmpty || !context.mounted) return [];
 
   final done = ValueNotifier<int>(0);
   showDialog<void>(
@@ -26,7 +45,7 @@ Future<List<ScanPage>> pickAndScan(BuildContext context) async {
           builder: (_, n, _) => Row(children: [
             const SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3)),
             const SizedBox(width: 18),
-            Expanded(child: Text('사진 ${(n + 1).clamp(1, picked.length)} / ${picked.length}장 인식 중…')),
+            Expanded(child: Text('사진 ${(n + 1).clamp(1, paths.length)} / ${paths.length}장 인식 중…')),
           ]),
         ),
       ),
@@ -35,10 +54,10 @@ Future<List<ScanPage>> pickAndScan(BuildContext context) async {
 
   final pages = <ScanPage>[];
   var failed = 0;
-  for (final f in picked) {
+  for (final path in paths) {
     try {
       // 사진 한 장에 문서가 여러 장이면 각각 페이지로
-      for (final (det, flats) in await compute(autoScan, f.path)) {
+      for (final (det, flats) in await compute(autoScan, path)) {
         for (var i = 0; i < flats.length; i++) {
           pages.add(ScanPage(det: det, shape: det.shape, part: i, flat: flats[i]));
         }

@@ -7,10 +7,12 @@ import 'backup.dart';
 import 'ocr_lang_screen.dart';
 import 'translate_models_screen.dart';
 import 'doc_search.dart';
+import 'gallery_import.dart' show scanBusy;
 import 'document_screen.dart';
 import 'ocr.dart';
 import 'pre_update_guard.dart';
 import 'save_sheet.dart';
+import 'share_calc.dart';
 import 'storage.dart';
 import 'theme.dart';
 import 'updater.dart';
@@ -415,6 +417,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _shareChannel.setMethodCallHandler(null);
     if (_vaultOpen) VaultAuth.setSecure(false);
     super.dispose();
   }
@@ -423,15 +426,51 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _shareChannel.setMethodCallHandler(_onShared);
     // 첫 실행이면 저장 전에 문서 사본부터 만든다 (끝난 뒤에 목록을 읽는다)
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await PreUpdateGuard.run(context);
       if (!mounted) return;
       await _refresh();
       if (!mounted) return;
+      // 다른 앱의 공유하기로 켜졌으면 받은 사진으로 새 문서를 연다 (업데이트 확인보다 먼저)
+      _shareReady = true;
+      try {
+        _openShared(cleanSharedPaths(await _shareChannel.invokeMethod<List<Object?>>('getInitial')));
+      } catch (e) {
+        debugPrint('공유 받기 실패: $e');
+      }
+      if (!mounted) return;
       // 새 버전이 GitHub에 올라와 있으면 알려 준다
       Updater.checkAndPrompt(context);
     });
+  }
+
+  static const _shareChannel = MethodChannel('bookscan/share');
+  bool _shareReady = false;
+
+  /// 공유로 받은 사진으로 새 문서를 연다. 지금 편집 중이던 화면은 그대로 두고 그 위에 새 화면을 쌓는다
+  /// (돌아가면 하던 편집이 그대로 있다). 공유 문서는 비밀폴더가 열려 있어도 일반 문서로 만든다.
+  Future<void> _onShared(MethodCall call) async {
+    if (call.method != 'shared' || !_shareReady) return; // 준비 전 것은 getInitial 이 받는다
+    _openShared(cleanSharedPaths(call.arguments));
+  }
+
+  void _openShared(List<String> paths) {
+    if (paths.isEmpty || !mounted) return;
+    // 앞의 공유 사진을 아직 인식 중이면(진행 창이 떠 있음) 끝날 때까지 기다린다
+    if (scanBusy) {
+      Future.delayed(const Duration(milliseconds: 500), () => _openShared(paths));
+      return;
+    }
+    scanBusy = true; // 새 문서 화면이 올라와 scanPaths 가 시작되면 그쪽이 이어받아 끝에 내린다
+    _open(
+        Store.newDoc()
+          ..folder = _vaultOpen ? null : _folder
+          ..locked = false,
+        scanFirst: true,
+        gallery: true,
+        sharedPaths: paths);
   }
 
   Future<void> _refresh() async {
@@ -449,13 +488,13 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     }
   }
 
-  Future<void> _open(ScanDoc doc, {bool scanFirst = false, bool gallery = false}) async {
+  Future<void> _open(ScanDoc doc, {bool scanFirst = false, bool gallery = false, List<String>? sharedPaths}) async {
     if (!scanFirst) await Store.load(doc);
     if (!mounted) return;
     await Navigator.push(
         context, MaterialPageRoute(
             builder: (_) => DocumentScreen(
-                doc: doc, scanFirst: scanFirst, galleryFirst: gallery, knownTags: _allTags)));
+                doc: doc, scanFirst: scanFirst, galleryFirst: gallery, knownTags: _allTags, sharedPaths: sharedPaths)));
     final count = doc.pages.length;
     // 저장이 끝난 뒤에 메모리에서 내린다. 페이지가 하나도 없는 문서는 보관함에서도 지운다.
     if (count > 0) {

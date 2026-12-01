@@ -3,10 +3,12 @@ package com.ygkim.book_scan
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -23,6 +25,10 @@ import java.io.FileOutputStream
  * 비밀폴더용 채널 'bookscan/secure':
  *  - setSecure(on): 창에 FLAG_SECURE 를 켜고 끈다(켜져 있는 동안 스크린샷·최근 앱 미리보기가 검게 나온다)
  * 명함 → 연락처 채널 'bookscan/contacts' 는 ContactsBridge.kt (13단계).
+ * 공유로 받기 채널 'bookscan/share' (14단계): ACTION_SEND·SEND_MULTIPLE 로 들어온 content:// 사진을
+ *  앱 캐시(cache/shared_in)로 복사해 파일 경로 목록으로 넘긴다.
+ *  - getInitial(): Flutter 가 준비되면 한 번 부른다. 모인 경로 목록을 돌려주고 비운다(복사가 끝날 때까지 기다린다).
+ *  - 앱이 켜져 있는 동안 새 공유가 오면(onNewIntent) 네이티브가 invokeMethod('shared', 경로 목록)으로 밀어준다.
  * 결과는 {status: saved|ok|cancel|error, message?, path?, size?}. 파일 전체를 메모리에 올리지 않는다.
  */
 // local_auth(지문·화면 잠금)가 FragmentActivity 를 요구해서 FlutterFragmentActivity 를 쓴다.
@@ -32,10 +38,28 @@ class MainActivity : FlutterFragmentActivity() {
     private val main = Handler(Looper.getMainLooper())
     private var contacts: ContactsBridge? = null
 
+    // 공유로 받기 상태 (모두 메인 스레드에서만 만진다)
+    private var shareChannel: MethodChannel? = null
+    private var shareReady = false
+    private var shareCopying = 0
+    private var shareWaiter: MethodChannel.Result? = null
+    private val sharePaths = ArrayList<String>()
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         OcrModules(this, flutterEngine.dartExecutor.binaryMessenger).attach()
         contacts = ContactsBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        shareChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bookscan/share").also { ch ->
+            ch.setMethodCallHandler { call, result ->
+                if (call.method == "getInitial") {
+                    shareReady = true
+                    if (shareCopying > 0) shareWaiter = result else result.success(drainShare())
+                } else {
+                    result.notImplemented()
+                }
+            }
+        }
+        handleShareIntent(intent)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bookscan/secure")
             .setMethodCallHandler { call, result ->
                 if (call.method == "setSecure") {
@@ -97,6 +121,110 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun drainShare(): List<String> {
+        val out = ArrayList(sharePaths)
+        sharePaths.clear()
+        return out
+    }
+
+    /** 공유 intent 면 사진을 캐시로 복사하고 intent 를 비운다(회전·프로세스 재시작 때 같은 사진을 또 받지 않게). */
+    private fun handleShareIntent(i: Intent?) {
+        if (i == null) return
+        val action = i.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        // 최근 앱 목록에서 다시 열린 경우는 이미 처리한 공유다
+        if ((i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            setIntent(Intent(Intent.ACTION_MAIN))
+            return
+        }
+        val uris = LinkedHashSet<Uri>()
+        i.clipData?.let { cd -> for (k in 0 until cd.itemCount) cd.getItemAt(k).uri?.let { uris.add(it) } }
+        try {
+            if (action == Intent.ACTION_SEND) {
+                val u = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                if (u != null) uris.add(u)
+            } else {
+                val l = if (Build.VERSION.SDK_INT >= 33) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                l?.forEach { uris.add(it) }
+            }
+        } catch (_: Exception) {}
+        // 처리한 intent 는 비운다
+        i.removeExtra(Intent.EXTRA_STREAM)
+        i.clipData = null
+        setIntent(Intent(Intent.ACTION_MAIN))
+        if (uris.isEmpty()) return
+        shareCopying++
+        val list = ArrayList(uris)
+        Thread {
+            val paths = ArrayList<String>()
+            try {
+                val dir = File(cacheDir, "shared_in")
+                dir.mkdirs()
+                // 하루 지난 옛 복사본은 지운다 (읽는 쪽은 바이트를 이미 메모리로 가져간 뒤라 안전)
+                val old = System.currentTimeMillis() - 24L * 3600 * 1000
+                dir.listFiles()?.forEach { if (it.lastModified() < old) it.delete() }
+                val stamp = System.currentTimeMillis()
+                list.forEachIndexed { n, u ->
+                    try {
+                        val mime = contentResolver.getType(u)
+                        if (mime != null && !mime.startsWith("image/")) return@forEachIndexed
+                        val f = File(dir, "${stamp}_${n}_${safeName(u, mime)}")
+                        val ins = contentResolver.openInputStream(u) ?: return@forEachIndexed
+                        try {
+                            ins.use { src -> FileOutputStream(f).use { o -> src.copyTo(o, 1 shl 20); o.flush() } }
+                            paths.add(f.path)
+                        } catch (e: Exception) {
+                            f.delete()
+                        }
+                    } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {}
+            main.post { finishShareCopy(paths) }
+        }.start()
+    }
+
+    private fun safeName(u: Uri, mime: String?): String {
+        var name: String? = null
+        try {
+            contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) name = c.getString(0)
+            }
+        } catch (_: Exception) {}
+        var n = (name ?: u.lastPathSegment ?: "image").replace(Regex("[^A-Za-z0-9._-]"), "_")
+        if (n.length > 60) n = n.takeLast(60)
+        if (!n.contains('.')) {
+            val ext = when (mime) {
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                "image/heic" -> "heic"
+                "image/heif" -> "heif"
+                else -> "jpg"
+            }
+            n = "$n.$ext"
+        }
+        return n
+    }
+
+    private fun finishShareCopy(paths: List<String>) {
+        sharePaths.addAll(paths)
+        shareCopying--
+        if (!shareReady || shareCopying > 0) return
+        val w = shareWaiter
+        if (w != null) {
+            shareWaiter = null
+            w.success(drainShare())
+        } else if (sharePaths.isNotEmpty()) {
+            shareChannel?.invokeMethod("shared", drainShare())
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
