@@ -1,7 +1,7 @@
 # 북스캔 — 세션 핸드오프
 
 - 최종 갱신: 2026-11-02
-- 배포된 최신: **v0.37.0** (https://github.com/GCODE77/scan/releases/latest) — 2026-11-03 배포
+- 배포된 최신: **v0.38.0** (https://github.com/GCODE77/scan/releases/latest) — 2026-11-03 배포
 - 저작권: © 2026 GLORY KIM
 - 저장소: GCODE77/scan (main). 앱은 이 저장소의 최신 릴리스를 확인해 스스로 업데이트한다.
 
@@ -76,7 +76,8 @@
 
 ## 6. 현재 상태와 다음 할 일
 
-- **v0.37.0 (배포 완료)**: 계획 8단계 다국어 OCR(Q5 변경: 중국어·일본어·데바나가리). **모델은 APK에 묶지 않음**(오너 요청): play-services-mlkit-text-recognition-chinese/japanese/devanagari 16.0.1 + ModuleInstallClient(채널 bookscan/ocr_modules, OcrModules.kt). 한국어는 묶음 그대로(기본 경로 불변). 보관함 ⋮ 'OCR 언어 추가', 문서별 ocrLang(ko 아니면만 기록). APK +17KB(72,562,370바이트). 테스트 빈틈: store_codec.dart 의 DocHeader(목록 머리글) ocrLang 읽기는 왕복 테스트가 안 잡음(목록 표시용, 저장 무관).
+- **v0.38.0 (배포 완료)**: 계획 9단계 번역(google_mlkit_translation 0.15.1, 온디바이스, 모델 약 30MB 필요할 때 받기, Q6 변경: 모바일 데이터 허용). 텍스트 추출 시트 '번역', 보관함 ⋮ '번역 언어'(모델 목록·삭제). 묶기는 순수 `translate_text.dart`(store_test 에 15개). **APK 함정**: 번역 AAR 이 x86_64·armeabi-v7a·arm64 .so 를 모두 넣어 103MB가 됐음. `ndk.abiFilters` 는 Flutter 설정에 덮여 무효라 `android/app/build.gradle.kts` 의 `packaging.jniLibs.excludes` 로 arm64 외 제거 → 67.2MB(이전 버전들도 쓰지 않는 다른 CPU용 .so 18.7MB를 싣고 있었음). APK 70,476,822바이트.
+- v0.37.0 (배포 완료): 계획 8단계 다국어 OCR(Q5 변경: 중국어·일본어·데바나가리). **모델은 APK에 묶지 않음**(오너 요청): play-services-mlkit-text-recognition-chinese/japanese/devanagari 16.0.1 + ModuleInstallClient(채널 bookscan/ocr_modules, OcrModules.kt). 한국어는 묶음 그대로(기본 경로 불변). 보관함 ⋮ 'OCR 언어 추가', 문서별 ocrLang(ko 아니면만 기록). APK +17KB(72,562,370바이트). 테스트 빈틈: store_codec.dart 의 DocHeader(목록 머리글) ocrLang 읽기는 왕복 테스트가 안 잡음(목록 표시용, 저장 무관).
 - v0.36.0 (배포 완료): 계획 7단계 모자이크(Q3 가: 원본 교체). 모자이크하면 그 페이지(와 같은 원본을 쓰던 양면 짝)의 원본을 모자이크된 편 이미지로 새 Detection 으로 바꿔 옛 src_ 가 keep 에서 빠져 지워짐, rawFlat 도 같은 영역 굽기. Q11: 안드로이드 자동 백업 끔(allowBackup·fullBackupContent=false, res/xml/data_extraction_rules.xml). `tools/verify_mosaic.py`, store_test 179+1 skip. 편집 화면 안에서는 저장하지 않으므로 되돌리기 스냅샷의 옛 원본은 안전. APK 72,545,023바이트.
 - v0.35.0 (배포 완료): 계획 6단계 주석. store_test 176+1 skip(변종 97개), 기울기 좌표 최대 0.42px(`tools/verify_annotation_geom.py`). 한계: 기존 주석 개별 수정 불가, 글자 상자는 그림만 저장. APK 72,544,279바이트.
 - v0.34.0 (배포 완료): 추가 5-2단계(오너 요청). 편집 도구 '워터마크 지우기'(`removeWatermarkPage`: 종이보다 연한 층만, 진한 글씨 보호, 첫 사용 책임 안내 wm_notice_seen)와 '물결무늬 지우기'(`removeMoirePage`: DFT 주기 피크 노치, 피크 40개 넘으면 손대지 않음). Python 이식 합성 시험 `tools/verify_watermark_moire.py`(numpy가 사용자 site-packages 라 `python -I` 로는 안 돎). 임계값은 합성 기준이라 실제 사진에서 조정 필요 가능. 이후 계획 단계 버전은 하나씩 밀림(6단계=v0.35.0…). APK 72,478,487바이트.

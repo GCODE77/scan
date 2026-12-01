@@ -16,6 +16,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // 이 앱은 arm64 폰용으로만 배포한다(--target-platform android-arm64). 번역 라이브러리 등 AAR 이
+    // 다른 CPU용 .so(약 29MB)를 함께 넣지 않게 패키징에서 뺀다. (ndk.abiFilters 는 Flutter 설정에 덮여 효과 없었음)
+    packaging {
+        jniLibs {
+            excludes += listOf("lib/x86_64/**", "lib/x86/**", "lib/armeabi-v7a/**")
+        }
+    }
+
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.ygkim.book_scan"

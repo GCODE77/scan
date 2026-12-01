@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'backup.dart';
 import 'ocr_lang_screen.dart';
+import 'translate_models_screen.dart';
 import 'doc_search.dart';
 import 'document_screen.dart';
 import 'ocr.dart';
@@ -541,6 +542,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               'backup' => Backup.create(context, _docs ?? []),
               'restore' => Backup.restore(context, _refresh),
               'ocrlang' => Navigator.push(context, MaterialPageRoute(builder: (_) => const OcrLangScreen())),
+              'translang' => Navigator.push(context, MaterialPageRoute(builder: (_) => const TranslateModelsScreen())),
               'share' => Updater.shareApp(),
               _ => Updater.showAbout(context, onDocsChanged: _refresh),
             },
@@ -557,6 +559,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
               PopupMenuItem(
                   value: 'ocrlang',
                   child: ListTile(leading: Icon(Icons.translate_rounded), title: Text('OCR 언어 추가'))),
+              PopupMenuItem(
+                  value: 'translang',
+                  child: ListTile(leading: Icon(Icons.g_translate_rounded), title: Text('번역 언어'))),
               PopupMenuItem(
                   value: 'share',
                   child: ListTile(leading: Icon(Icons.ios_share_rounded), title: Text('앱 공유하기'))),

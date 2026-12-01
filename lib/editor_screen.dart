@@ -17,6 +17,8 @@ import 'rect_crop_screen.dart';
 import 'scanner.dart';
 import 'signature.dart';
 import 'theme.dart';
+import 'translate_screen.dart';
+import 'translate_text.dart';
 
 /// 촬영 후 편집 화면: 필터 고르기, 회전, 자르기, 다시 찍기, 텍스트 추출.
 /// [pages] 목록을 직접 고친다.
@@ -712,18 +714,40 @@ class _EditorScreenState extends State<EditorScreen> {
         builder: (_, scroll) => Column(children: [
           ListTile(
             title: Text('텍스트 추출 (${widget.ocrLang.label})'),
-            trailing: TextButton.icon(
-              icon: const Icon(Icons.copy),
-              label: const Text('복사'),
-              onPressed: text.isEmpty
-                  ? null
-                  : () {
-                      Clipboard.setData(ClipboardData(text: text));
-                      Navigator.pop(sheet);
-                      ScaffoldMessenger.of(context)
-                          .showSnackBar(const SnackBar(content: Text('복사했습니다')));
-                    },
-            ),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              TextButton.icon(
+                icon: const Icon(Icons.translate_rounded),
+                label: const Text('번역'),
+                onPressed: text.isEmpty
+                    ? null
+                    : () {
+                        Navigator.pop(sheet);
+                        Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => TranslateScreen(
+                                      ocrLang: widget.ocrLang,
+                                      lines: [
+                                        for (final l in p.ocr!.lines)
+                                          TLine(l.text,
+                                              top: l.box.top, bottom: l.box.bottom, left: l.box.left, right: l.box.right)
+                                      ],
+                                    )));
+                      },
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.copy),
+                label: const Text('복사'),
+                onPressed: text.isEmpty
+                    ? null
+                    : () {
+                        Clipboard.setData(ClipboardData(text: text));
+                        Navigator.pop(sheet);
+                        ScaffoldMessenger.of(context)
+                            .showSnackBar(const SnackBar(content: Text('복사했습니다')));
+                      },
+              ),
+            ]),
           ),
           const Divider(height: 1),
           Expanded(
