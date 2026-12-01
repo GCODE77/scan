@@ -2091,3 +2091,227 @@ Future<Map<String, int>> probeSizes((Uint8List, List<(int?, int)>) args) async {
   }
   return out;
 }
+
+// ───────────────────────── 워터마크·모니터 물결무늬(모아레) 지우기 ─────────────────────────
+// 상수와 순서는 tools/verify_watermark_moire.py 와 같다. 바꾸면 양쪽을 같이 바꾼다.
+
+const _wmFaint = 8; // 종이보다 이만큼 이상 어두워야 워터마크 후보
+const _wmInk = 100; // 종이보다 이만큼 이상 어두우면 본문 글씨(보존)
+const _wmMinRatio = 0.003; // 후보가 이보다 적으면 변화 없음
+
+/// isolate에서 실행된다: 연한 회색·색 워터마크를 종이색으로 메운다. 진한 본문 글씨는 그대로 둔다.
+/// (결과 JPG, 지운 비율 0~1 — 0이면 찾지 못한 것)
+Future<(Uint8List, double)> removeWatermarkPage(Uint8List flat) async {
+  final img = cv.imdecode(flat, cv.IMREAD_COLOR);
+  final w = img.cols, h = img.rows;
+  final s = math.min(1.0, 1000 / math.max(w, h));
+  final small = s < 1
+      ? cv.resize(img, ((w * s).round(), (h * s).round()), interpolation: cv.INTER_AREA)
+      : img;
+  final sw = small.cols, sh = small.rows, sn = sw * sh;
+  final g = cv.gaussianBlur(cv.cvtColor(small, cv.COLOR_BGR2GRAY), (3, 3), 0);
+  final gd = g.data;
+
+  // 종이 밝기: 전체의 75번째 백분위 (워터마크가 넓어도 대부분은 종이)
+  final hist = List<int>.filled(256, 0);
+  for (var i = 0; i < sn; i++) {
+    hist[gd[i]]++;
+  }
+  var acc = 0, paper = 200;
+  for (var v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= sn * 0.75) {
+      paper = v;
+      break;
+    }
+  }
+
+  // 본문 글씨(종이보다 확 어두운 곳, 번짐 포함)는 보호
+  final inkB = Uint8List(sn);
+  for (var i = 0; i < sn; i++) {
+    if (gd[i] < paper - _wmInk) inkB[i] = 255;
+  }
+  final ink = cv.dilate(cv.Mat.fromList(sh, sw, cv.MatType.CV_8UC1, inkB),
+      cv.getStructuringElement(cv.MORPH_ELLIPSE, (5, 5)));
+  final ind = Uint8List.fromList(ink.data);
+
+  // 후보: 종이보다 조금 어둡지만 본문만큼은 아닌 곳
+  final candB = Uint8List(sn);
+  for (var i = 0; i < sn; i++) {
+    if (gd[i] < paper - _wmFaint && ind[i] == 0) candB[i] = 255;
+  }
+  var cand = cv.morphologyEx(cv.Mat.fromList(sh, sw, cv.MatType.CV_8UC1, candB), cv.MORPH_OPEN,
+      cv.getStructuringElement(cv.MORPH_ELLIPSE, (3, 3)));
+  final covered = cv.countNonZero(cand);
+  if (covered < sn * _wmMinRatio) return (flat, 0.0);
+  cand = cv.dilate(cand, cv.getStructuringElement(cv.MORPH_ELLIPSE, (5, 5)));
+  final cd = Uint8List.fromList(cand.data);
+  for (var i = 0; i < sn; i++) {
+    if (ind[i] > 0) cd[i] = 0;
+  }
+  final candM = cv.Mat.fromList(sh, sw, cv.MatType.CV_8UC1, cd);
+
+  // 종이 자리: 후보도 글씨도 아닌 곳의 색을 넓게 번지게 한 값 (정규화 흐림)
+  final validB = Uint8List(sn);
+  var validN = 0;
+  for (var i = 0; i < sn; i++) {
+    if (cd[i] == 0 && ind[i] == 0) {
+      validB[i] = 255;
+      validN++;
+    }
+  }
+  final validU8 = cv.Mat.fromList(sh, sw, cv.MatType.CV_8UC1, validB);
+  final validF = validU8.convertTo(cv.MatType.CV_32FC1, alpha: 1 / 255);
+  final k = math.max(31, (math.min(sw, sh) ~/ 8) | 1);
+  const eps = 0.02;
+  final paperV = [paper.toDouble(), paper.toDouble(), paper.toDouble()];
+  if (validN > 0) {
+    final pc = small.mean(mask: validU8);
+    paperV[0] = pc.val1;
+    paperV[1] = pc.val2;
+    paperV[2] = pc.val3;
+  }
+  final den = cv.addWeighted(cv.blur(validF, (k, k)), 1, validF, 0, eps);
+  final chs = cv.split(small);
+  final fillCh = <cv.Mat>[];
+  for (var c = 0; c < 3; c++) {
+    final num = cv.blur(cv.multiply(chs[c].convertTo(cv.MatType.CV_32FC1), validF), (k, k));
+    fillCh.add(cv.divide(cv.addWeighted(num, 1, num, 0, paperV[c] * eps), den).convertTo(cv.MatType.CV_8UC1));
+  }
+  final filled = cv.merge(cv.VecMat.fromList(fillCh));
+
+  // 원래 크기로 키워 후보 자리에서, 채울 색이 더 밝을 때만 덮어쓴다 (본문이 어두워지는 일 없음)
+  final up = s < 1 ? cv.resize(filled, (w, h), interpolation: cv.INTER_CUBIC) : filled;
+  final um = s < 1 ? cv.resize(candM, (w, h), interpolation: cv.INTER_NEAREST) : candM;
+  final id = Uint8List.fromList(img.data), ud = up.data, md = um.data;
+  for (var i = 0; i < w * h; i++) {
+    if (md[i] == 0) continue;
+    for (var c = 0; c < 3; c++) {
+      if (ud[i * 3 + c] > id[i * 3 + c]) id[i * 3 + c] = ud[i * 3 + c];
+    }
+  }
+  return (_encode(cv.Mat.fromList(h, w, cv.MatType.CV_8UC3, id)), covered / sn);
+}
+
+const _moMaxSide = 1600;
+const _moPeakT = 2.4; // 로그 스펙트럼이 주변 평균보다 이만큼 높고 11x11 안의 최대면 피크
+const _moLMin = 8.0; // 피크의 로그 크기 하한 (잡음 무시)
+const _moRMin = 0.02; // 이보다 낮은 주파수(글줄·글자 구조)는 건드리지 않음
+const _moRMax = 0.4; // 이보다 높은 주파수(나이키스트 근처)는 보지 않음
+const _moAxis = 2; // 축 근처 제외 폭(칸)
+const _moMaxPeaks = 40; // 피크 덩어리가 이보다 많으면 무늬가 아니라 글자 구조로 본다
+const _moNotch = 9; // 깎는 지름(칸)
+
+/// 모아레 필터 마스크(원점이 모서리, 0~1). 규칙적인 무늬 피크가 없으면 null.
+Float32List? _moireMask(cv.Mat g, int hh, int ww) {
+  final gd = Uint8List.fromList(g.data).buffer.asFloat32List();
+  final n = hh * ww;
+  var mean = 0.0;
+  for (var i = 0; i < n; i++) {
+    mean += gd[i];
+  }
+  mean /= n;
+  final wy = [for (var y = 0; y < hh; y++) 0.5 - 0.5 * math.cos(2 * math.pi * y / (hh - 1))];
+  final wx = [for (var x = 0; x < ww; x++) 0.5 - 0.5 * math.cos(2 * math.pi * x / (ww - 1))];
+  final win = Float32List(n);
+  for (var y = 0; y < hh; y++) {
+    for (var x = 0; x < ww; x++) {
+      win[y * ww + x] = (gd[y * ww + x] - mean) * wy[y] * wx[x];
+    }
+  }
+  final f = cv.dft(cv.Mat.fromList(hh, ww, cv.MatType.CV_32FC1, win), flags: cv.DFT_COMPLEX_OUTPUT);
+  final parts = cv.split(f);
+  final md = Uint8List.fromList(cv.magnitude(parts[0], parts[1]).data).buffer.asFloat32List();
+  final cy = hh ~/ 2, cx = ww ~/ 2;
+  // fftshift: 0주파수를 가운데로
+  final lm = Float32List(n);
+  for (var y = 0; y < hh; y++) {
+    final sy = (y + cy) % hh;
+    for (var x = 0; x < ww; x++) {
+      lm[sy * ww + (x + cx) % ww] = math.log(1 + md[y * ww + x]);
+    }
+  }
+  final lmM = cv.Mat.fromList(hh, ww, cv.MatType.CV_32FC1, lm);
+  final bg = Uint8List.fromList(cv.blur(lmM, (31, 31)).data).buffer.asFloat32List();
+  final dl = Uint8List.fromList(cv.dilate(lmM, cv.getStructuringElement(cv.MORPH_RECT, (11, 11))).data)
+      .buffer
+      .asFloat32List();
+  final peaks = Uint8List(n);
+  for (var y = 0; y < hh; y++) {
+    final dy = y - cy;
+    if (dy.abs() <= _moAxis || dy.abs() > _moRMax * hh) continue;
+    for (var x = 0; x < ww; x++) {
+      final dx = x - cx;
+      if (dx.abs() <= _moAxis || dx.abs() > _moRMax * ww) continue;
+      if (math.sqrt((dy / hh) * (dy / hh) + (dx / ww) * (dx / ww)) < _moRMin) continue;
+      final i = y * ww + x;
+      if (lm[i] - bg[i] > _moPeakT && lm[i] == dl[i] && lm[i] > _moLMin) peaks[i] = 255;
+    }
+  }
+  final notch = cv.dilate(cv.Mat.fromList(hh, ww, cv.MatType.CV_8UC1, peaks),
+      cv.getStructuringElement(cv.MORPH_ELLIPSE, (_moNotch, _moNotch)));
+  final labels = cv.Mat.empty(), stats = cv.Mat.empty(), cents = cv.Mat.empty();
+  final cnt = cv.connectedComponentsWithStats(notch, labels, stats, cents, 8, cv.MatType.CV_32S, -1) - 1;
+  if (cnt <= 0 || cnt > _moMaxPeaks) return null;
+  final nd = cv.gaussianBlur(notch, (5, 5), 0).data;
+  // ifftshift: 가운데 0주파수를 다시 모서리로
+  final out = Float32List(n);
+  for (var y = 0; y < hh; y++) {
+    final sy = (y + cy) % hh;
+    for (var x = 0; x < ww; x++) {
+      out[y * ww + x] = 1 - nd[sy * ww + (x + cx) % ww] / 255;
+    }
+  }
+  return out;
+}
+
+/// isolate에서 실행된다: 화면을 찍은 사진의 규칙적인 물결무늬(모아레)를 주파수 영역에서 깎아 줄인다.
+/// (결과 JPG, 평균 밝기 변화량 — 0이면 무늬를 못 찾은 것)
+Future<(Uint8List, double)> removeMoirePage(Uint8List flat) async {
+  final img = cv.imdecode(flat, cv.IMREAD_COLOR);
+  final w = img.cols, h = img.rows;
+  final s = math.min(1.0, _moMaxSide / math.max(w, h));
+  final small = s < 1
+      ? cv.resize(img, ((w * s).round(), (h * s).round()), interpolation: cv.INTER_AREA)
+      : img;
+  final sw = small.cols, sh = small.rows;
+  final hh = cv.getOptimalDFTSize(sh), ww = cv.getOptimalDFTSize(sw);
+  cv.Mat pad(cv.Mat m) => cv.copyMakeBorder(m, 0, hh - sh, 0, ww - sw, cv.BORDER_REFLECT);
+  final gray = cv.cvtColor(small, cv.COLOR_BGR2GRAY).convertTo(cv.MatType.CV_32FC1);
+  final mask = _moireMask(pad(gray), hh, ww);
+  if (mask == null) return (flat, 0.0);
+  final mm = cv.Mat.fromList(hh, ww, cv.MatType.CV_32FC1, mask);
+  final m2 = cv.merge(cv.VecMat.fromList([mm, mm]));
+
+  final chs = cv.split(small);
+  final sd = small.data;
+  final corr = Float32List(sw * sh * 3);
+  var sum = 0.0;
+  for (var c = 0; c < 3; c++) {
+    final f = cv.dft(pad(chs[c].convertTo(cv.MatType.CV_32FC1)), flags: cv.DFT_COMPLEX_OUTPUT);
+    final back = cv.idft(cv.multiply(f, m2), flags: cv.DFT_INVERSE | cv.DFT_SCALE | cv.DFT_REAL_OUTPUT);
+    final bd = Uint8List.fromList(back.data).buffer.asFloat32List();
+    for (var y = 0; y < sh; y++) {
+      for (var x = 0; x < sw; x++) {
+        final d = bd[y * ww + x] - sd[(y * sw + x) * 3 + c];
+        corr[(y * sw + x) * 3 + c] = d;
+        sum += d.abs();
+      }
+    }
+  }
+  final amount = sum / (sw * sh * 3);
+  if (amount < 0.3) return (flat, 0.0);
+
+  // 줄인 크기에서 구한 보정값을 원래 크기로 키워 더한다 (원래의 자세한 부분은 그대로)
+  var cd = corr;
+  if (s < 1) {
+    final up = cv.resize(cv.Mat.fromList(sh, sw, cv.MatType.CV_32FC3, corr), (w, h),
+        interpolation: cv.INTER_CUBIC);
+    cd = Uint8List.fromList(up.data).buffer.asFloat32List();
+  }
+  final id = Uint8List.fromList(img.data);
+  for (var i = 0; i < w * h * 3; i++) {
+    id[i] = (id[i] + cd[i]).round().clamp(0, 255);
+  }
+  return (_encode(cv.Mat.fromList(h, w, cv.MatType.CV_8UC3, id)), amount);
+}

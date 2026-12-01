@@ -172,6 +172,44 @@ class _EditorScreenState extends State<EditorScreen> {
     _toast(n == 0 ? '이미 반듯하거나 기울기를 알 수 없어요' : '기울기를 바로잡았어요${all ? ' ($n페이지)' : ''} · 되돌리기로 취소');
   }
 
+  /// 워터마크 지우기: 처음 한 번만 사용자 책임 안내를 보여 주고 이어서 진행한다.
+  Future<void> _watermark({bool all = false}) async {
+    final mark = File('${(await getApplicationSupportDirectory()).path}/wm_notice_seen');
+    var seen = false;
+    try {
+      seen = await mark.exists();
+    } catch (_) {}
+    if (!seen) {
+      if (!mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: const Text('워터마크 지우기'),
+          content: const Text('남의 저작물에 들어 있는 워터마크를 지우는 것은 사용자의 책임이에요. 내 문서나 지워도 되는 표시에만 쓰세요.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('취소')),
+            FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('확인하고 계속')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+      try {
+        await mark.writeAsString('1');
+      } catch (_) {}
+    }
+    final n = await _fixFlat((f) => compute(removeWatermarkPage, f), all: all);
+    _toast(n == 0
+        ? '지울 워터마크를 찾지 못했어요. 본문만큼 진한 표시는 지울 수 없어요'
+        : '워터마크를 지웠어요${all ? ' ($n페이지)' : ''} · 연한 본문 글씨가 같이 지워졌다면 되돌리기로 취소');
+  }
+
+  Future<void> _moire({bool all = false}) async {
+    final n = await _fixFlat((f) => compute(removeMoirePage, f), all: all);
+    _toast(n == 0
+        ? '줄일 물결무늬를 찾지 못했어요. 화면을 찍은 사진에서만 쓸 수 있어요'
+        : '물결무늬를 줄였어요${all ? ' ($n페이지)' : ''} · 되돌리기로 취소');
+  }
+
   /// 보이는 화면(회전 반영)에서 고른 영역(0~1)을 회전 전 편 이미지의 영역으로 바꾼다.
   static Rect _toFlatRect(Rect v, int turns) => switch (turns % 4) {
         1 => Rect.fromLTRB(v.top, 1 - v.right, v.bottom, 1 - v.left),
@@ -725,6 +763,10 @@ class _EditorScreenState extends State<EditorScreen> {
                         onLongPress: _busy ? null : () => _glare(all: true)),
                     _Tool(Icons.straighten_rounded, '기울기 보정', _busy ? null : _deskew,
                         onLongPress: _busy ? null : () => _deskew(all: true)),
+                    _Tool(Icons.water_drop_outlined, '워터마크 지우기', _busy ? null : _watermark,
+                        onLongPress: _busy ? null : () => _watermark(all: true)),
+                    _Tool(Icons.waves_rounded, '물결무늬 지우기', _busy ? null : _moire,
+                        onLongPress: _busy ? null : () => _moire(all: true)),
                     _Tool(Icons.draw_rounded, '서명', _busy ? null : _sign),
                   ]),
                 ),

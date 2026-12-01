@@ -1,7 +1,7 @@
 # 북스캔 — 세션 핸드오프
 
 - 최종 갱신: 2026-11-02
-- 배포된 최신: **v0.33.0** (https://github.com/GCODE77/scan/releases/latest) — 2026-11-03 배포
+- 배포된 최신: **v0.34.0** (https://github.com/GCODE77/scan/releases/latest) — 2026-11-03 배포
 - 저작권: © 2026 GLORY KIM
 - 저장소: GCODE77/scan (main). 앱은 이 저장소의 최신 릴리스를 확인해 스스로 업데이트한다.
 
@@ -75,7 +75,8 @@
 
 ## 6. 현재 상태와 다음 할 일
 
-- **v0.33.0 (배포 완료)**: 계획 5단계. 저장 시트 '배치'(기본/콜라주 2·4·6·9장/ID 카드 85.6×54mm). 순수 좌표 `layout_calc.dart`, PDF `layout_pdf.dart`, JPG `layout_render.dart`. output_test 34개, ID 카드 PDF 실측 오차 0.000mm. 알려진 약점: measure_pdf.py 의 콜라주 장수 검사가 잘못된 N 에도 PASS(좌표는 단위 테스트로 검사). APK 72,478,219바이트.
+- **v0.34.0 (배포 완료)**: 추가 5-2단계(오너 요청). 편집 도구 '워터마크 지우기'(`removeWatermarkPage`: 종이보다 연한 층만, 진한 글씨 보호, 첫 사용 책임 안내 wm_notice_seen)와 '물결무늬 지우기'(`removeMoirePage`: DFT 주기 피크 노치, 피크 40개 넘으면 손대지 않음). Python 이식 합성 시험 `tools/verify_watermark_moire.py`(numpy가 사용자 site-packages 라 `python -I` 로는 안 돎). 임계값은 합성 기준이라 실제 사진에서 조정 필요 가능. 이후 계획 단계 버전은 하나씩 밀림(6단계=v0.35.0…). APK 72,478,487바이트.
+- v0.33.0 (배포 완료): 계획 5단계. 저장 시트 '배치'(기본/콜라주 2·4·6·9장/ID 카드 85.6×54mm). 순수 좌표 `layout_calc.dart`, PDF `layout_pdf.dart`, JPG `layout_render.dart`. output_test 34개, ID 카드 PDF 실측 오차 0.000mm. 알려진 약점: measure_pdf.py 의 콜라주 장수 검사가 잘못된 N 에도 PASS(좌표는 단위 테스트로 검사). APK 72,478,219바이트.
 - v0.32.0 (배포 완료): 계획 4단계. 인쇄(printing 5.15.1, 저장 시트 설정 따름·암호 제외), 사진 워터마크(JPG·PNG·긴 사진, 끄면 출력 동일), 암호 ZIP(WinZip AES-256, 윈도우 기본 해제 미확인). APK 72,347,151바이트.
 - **PC 테스트는 프로젝트 안 `tool_tests/`(store_test 129, backup_test 19, output_test)에 영구 보관**. 임시 폴더에 두었다가 2026-12-01 정리로 사라진 적 있음. **빌드 복사본은 `C:ookscan_build`**(로그 `build.log` 그 안), 분석은 `%TEMP%/claude/scan_chk`(지워지면 다시 만들기).
 - v0.31.0 (배포 완료): 계획 3단계. 태그(DocData.tags), 문서·페이지 메모(memo, 있을 때만 기록), 본문 검색(Store.list가 OCR 글자를 이어 붙여 보관), 검색 결과에서 선택 모드, '지금 인식'. store_test 110개(견본 15종). APK 72,281,243바이트.
