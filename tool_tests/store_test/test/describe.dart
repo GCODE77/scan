@@ -31,5 +31,6 @@ String descDoc(DocData d) => [
       'folder=${d.folder}',
       'tags=${d.tags}',
       'memo=${d.memo}',
+      'ocrLang=${d.ocrLang}',
       'pages=${[for (final p in d.pages) descPage(p)]}',
     ].join('\n');

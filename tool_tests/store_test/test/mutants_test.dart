@@ -45,7 +45,7 @@ void main() {
 
   test('대조: 기준 문서는 모든 키가 기본값이 아니다', () {
     final j = docToJson(original);
-    for (final k in ['tags', 'memo', 'folder']) {
+    for (final k in ['tags', 'memo', 'folder', 'ocrLang']) {
       expect(j[k], isNotNull, reason: k);
     }
     final p = pg(j);
@@ -67,7 +67,7 @@ void main() {
   }
 
   // 문서 키
-  for (final k in ['id', 'name', 'created', 'updated', 'folder', 'tags', 'memo', 'pages']) {
+  for (final k in ['id', 'name', 'created', 'updated', 'folder', 'tags', 'memo', 'ocrLang', 'pages']) {
     caught('문서 키 빠짐 $k', (j) => j.remove(k));
   }
   caught('문서 id 바뀜', (j) => j['id'] = 'zzz');
@@ -76,6 +76,8 @@ void main() {
   caught('문서 folder 바뀜', (j) => j['folder'] = null);
   caught('문서 tags 순서 바뀜', (j) => j['tags'] = (j['tags'] as List).reversed.toList());
   caught('문서 memo 바뀜', (j) => j['memo'] = '');
+  caught('문서 ocrLang 바뀜', (j) => j['ocrLang'] = 'ko');
+  caught('문서 ocrLang 모르는 값', (j) => j['ocrLang'] = 'xx');
   caught('페이지 한 장 빠짐', (j) => (j['pages'] as List).removeLast());
 
   // 페이지 키

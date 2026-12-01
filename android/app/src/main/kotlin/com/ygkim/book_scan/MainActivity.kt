@@ -28,6 +28,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        OcrModules(this, flutterEngine.dartExecutor.binaryMessenger).attach()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bookscan/backup")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

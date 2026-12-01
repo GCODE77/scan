@@ -6,6 +6,7 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import 'package:path_provider/path_provider.dart';
 
 import 'annotation_geom.dart';
+import 'ocr_modules.dart';
 import 'scanner.dart';
 import 'signature.dart';
 
@@ -98,14 +99,47 @@ var _idSeq = 0;
 
 String newId() => '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${(_idSeq++).toRadixString(36)}';
 
-/// 한국어 인식기. 한글과 영어(라틴 문자)를 함께 읽는다. 모든 처리는 휴대폰 안에서.
+/// 문서별 글자 인식 언어. [code]는 doc.json 의 ocrLang 값 (store_codec.dart).
+enum OcrLang {
+  korean('ko', '한국어·영어', TextRecognitionScript.korean),
+  chinese('zh', '중국어', TextRecognitionScript.chinese),
+  japanese('ja', '일본어', TextRecognitionScript.japanese),
+  devanagari('hi', '데바나가리(힌디어 등)', TextRecognitionScript.devanagiri);
+
+  const OcrLang(this.code, this.label, this.script);
+  final String code;
+  final String label;
+  final TextRecognitionScript script;
+
+  static OcrLang fromCode(String code) => values.firstWhere((l) => l.code == code, orElse: () => korean);
+}
+
+/// 아직 받지 않은 언어로 글자 인식을 시도했을 때.
+class OcrLangMissing implements Exception {
+  OcrLangMissing(this.lang);
+  final OcrLang lang;
+}
+
+/// 인식기. 기본(한국어)은 한글과 영어(라틴 문자)를 함께 읽고, 다른 언어는 쓸 때만 만들어 쓰고 닫는다.
+/// 모든 처리는 휴대폰 안에서.
 class Ocr {
   static final _recognizer = TextRecognizer(script: TextRecognitionScript.korean);
   static var _seq = 0;
 
   /// 페이지 글자 인식. 그림자 없앤 회색 / 원본 색 / 위·아래 확대 조각을 각각 읽어
   /// '글자 수 × 신뢰도'가 가장 높은 결과를 고른다. 위치는 페이지 이미지(jpg) 좌표로 돌려준다.
-  static Future<OcrResult> recognize(ScanPage page) async {
+  static Future<OcrResult> recognize(ScanPage page, {OcrLang lang = OcrLang.korean}) async {
+    // 한국어는 예전과 같은 공용 인식기. 다른 언어만 이 호출 동안 따로 만들고 끝나면 닫는다.
+    if (lang != OcrLang.korean && !await OcrModules.isInstalled(lang)) throw OcrLangMissing(lang);
+    final own = lang == OcrLang.korean ? null : TextRecognizer(script: lang.script);
+    try {
+      return await _recognize(page, own ?? _recognizer);
+    } finally {
+      await own?.close();
+    }
+  }
+
+  static Future<OcrResult> _recognize(ScanPage page, TextRecognizer recognizer) async {
     final groups = await compute(ocrImages, (page.flat, page.quarterTurns));
     final dir = await getTemporaryDirectory();
     OcrResult? best;
@@ -116,7 +150,7 @@ class Ocr {
         final file = File('${dir.path}/ocr_${_seq++}.png');
         await file.writeAsBytes(png);
         try {
-          final result = await _recognizer.processImage(InputImage.fromFilePath(file.path));
+          final result = await recognizer.processImage(InputImage.fromFilePath(file.path));
           for (final block in result.blocks) {
             for (final line in block.lines) {
               if (line.text.trim().isEmpty) continue;

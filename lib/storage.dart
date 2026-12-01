@@ -35,6 +35,9 @@ class ScanDoc {
   List<String> tags = [];
   String memo = '';
 
+  /// 글자 인식 언어 (기본 한국어+영어, 기본값이면 doc.json 에 적지 않는다)
+  OcrLang ocrLang = OcrLang.korean;
+
   /// 검색용: 페이지마다 OCR 글자(null=글자 인식 안 됨)와 메모. 목록을 읽을 때 만들고, 문서를 열었다 닫으면 다시 읽을 때까지 그대로다.
   List<String?> ocrTexts = [];
   List<String> pageMemos = [];
@@ -105,6 +108,7 @@ class Store {
       ..pageCount = h.pageCount
       ..tags = List.of(h.tags)
       ..memo = h.memo
+      ..ocrLang = OcrLang.fromCode(h.ocrLang)
       ..ocrTexts = h.ocrTexts
       ..pageMemos = h.pageMemos;
   }
@@ -164,6 +168,7 @@ class Store {
     doc.pageCount = pages.length;
     doc.tags = List.of(data.tags);
     doc.memo = data.memo;
+    doc.ocrLang = OcrLang.fromCode(data.ocrLang);
   }
 
   /// 마지막으로 파일에 쓴 이미지 (바뀐 것만 다시 쓰기 위해)
@@ -261,6 +266,7 @@ class Store {
         folder: doc.folder,
         tags: doc.tags,
         memo: doc.memo,
+        ocrLang: doc.ocrLang.code,
         pages: [
           for (final (i, p) in doc.pages.indexed)
             PageData(

@@ -63,6 +63,7 @@ J rawDoc(String id, List<J> pages,
     String? folder,
     List<String> tags = const [],
     String memo = '',
+    String? ocrLang,
     bool old = false}) =>
     {
       'id': id,
@@ -72,6 +73,7 @@ J rawDoc(String id, List<J> pages,
       'folder': folder,
       if (!old && tags.isNotEmpty) 'tags': tags,
       if (!old && memo.isNotEmpty) 'memo': memo,
+      if (!old && ocrLang != null) 'ocrLang': ocrLang,
       'pages': pages,
     };
 
@@ -160,8 +162,11 @@ List<Sample> allSamples() {
             ],
             folder: '업무',
             tags: ['세금', 'Receipt', '2026'],
-            memo: '문서 메모 한 줄'),
+            memo: '문서 메모 한 줄',
+            ocrLang: 'ja'),
         maskIds: {'p12a', 'p12c'}),
+    Sample('OCR 언어 중국어', rawDoc('d30', [rawPage('p30', 's30', ocr: ocrA)], ocrLang: 'zh')),
+    Sample('OCR 언어 데바나가리', rawDoc('d31', [rawPage('p31', 's31')], ocrLang: 'hi')),
     Sample(
         '옛 문서(bow 등 키 없음)',
         rawDoc('d13', [rawPage('p13', 's13', old: true), rawPage('p13b', 's13', old: true, part: 1)], old: true),

@@ -13,6 +13,12 @@ typedef Box = (double, double, double, double);
 
 const Pt kZeroPt = (0.0, 0.0);
 
+/// 문서의 글자 인식 언어 기본값 (한국어+영어). 기본값이면 doc.json 에 적지 않는다.
+const String kOcrLangDefault = 'ko';
+
+/// 글자 인식 언어 코드. 'ko' | 'zh' | 'ja' | 'hi'. 모르는 값은 기본값으로 읽는다.
+String ocrLangFromJson(Object? v) => (v is String && const {'ko', 'zh', 'ja', 'hi'}.contains(v)) ? v : kOcrLangDefault;
+
 /// 페이지 윤곽 (PageShape 의 저장용 값).
 class ShapeData {
   ShapeData(this.top, this.bottom, this.spread, {this.leftBow = kZeroPt, this.rightBow = kZeroPt});
@@ -148,6 +154,7 @@ class DocData {
     this.pages = const [],
     this.tags = const [],
     this.memo = '',
+    this.ocrLang = kOcrLangDefault,
   });
 
   final String id;
@@ -156,6 +163,9 @@ class DocData {
   final DateTime updated;
   final String? folder;
   final List<PageData> pages;
+
+  /// 글자 인식 언어 코드 (기본값이면 doc.json 에는 적히지 않는다)
+  final String ocrLang;
 
   /// 태그 (없으면 빈 목록, doc.json 에는 있을 때만 적힌다)
   final List<String> tags;
@@ -170,7 +180,8 @@ class DocData {
           String? folder,
           bool clearFolder = false,
           List<String>? tags,
-          String? memo}) =>
+          String? memo,
+          String? ocrLang}) =>
       DocData(
         id: id,
         name: name ?? this.name,
@@ -180,13 +191,14 @@ class DocData {
         pages: pages ?? this.pages,
         tags: tags ?? this.tags,
         memo: memo ?? this.memo,
+        ocrLang: ocrLang ?? this.ocrLang,
       );
 }
 
 /// 보관함 목록용: 페이지를 읽지 않고 얻는 정보.
 class DocHeader {
   DocHeader(this.id, this.name, this.created, this.updated, this.folder, this.pageCount,
-      {this.tags = const [], this.memo = '', this.ocrTexts = const [], this.pageMemos = const []});
+      {this.tags = const [], this.memo = '', this.ocrLang = kOcrLangDefault, this.ocrTexts = const [], this.pageMemos = const []});
   final String id;
   final String name;
   final DateTime created;
@@ -195,6 +207,7 @@ class DocHeader {
   final int pageCount;
   final List<String> tags;
   final String memo;
+  final String ocrLang;
 
   /// 검색용: 페이지마다 OCR 글자 한 덩어리 (null 이면 글자 인식을 안 한 페이지). doc.json 에 따로 적지 않고 읽을 때 만든다.
   final List<String?> ocrTexts;
@@ -225,6 +238,7 @@ DocHeader docHeaderFromJson(Map<String, dynamic> j) {
     pages.length,
     tags: tagsFromJson(j['tags']),
     memo: (j['memo'] as String?) ?? '',
+    ocrLang: ocrLangFromJson(j['ocrLang']),
     ocrTexts: texts,
     pageMemos: memos,
   );
@@ -284,6 +298,7 @@ Map<String, dynamic> docToJson(DocData d) => {
       'folder': d.folder,
       if (d.tags.isNotEmpty) 'tags': d.tags,
       if (d.memo.isNotEmpty) 'memo': d.memo,
+      if (d.ocrLang != kOcrLangDefault) 'ocrLang': d.ocrLang,
       'pages': [for (final p in d.pages) pageToJson(p)],
     };
 
@@ -361,6 +376,7 @@ DocData docFromJson(Map<String, dynamic> j, {Set<String>? files}) => DocData(
       pages: [for (final pj in (j['pages'] as List)) pageFromJson(pj as Map<String, dynamic>, files: files)],
       tags: tagsFromJson(j['tags']),
       memo: (j['memo'] as String?) ?? '',
+      ocrLang: ocrLangFromJson(j['ocrLang']),
     );
 
 // ── 파일 이름 ──

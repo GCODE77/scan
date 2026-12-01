@@ -79,6 +79,7 @@ class _DocumentScreenState extends State<DocumentScreen> {
     if (!mounted) return;
     setState(() {});
     _persist();
+    _runOcr(); // 인식 언어를 바꿔 다시 읽기로 한 페이지
   }
 
   Future<void> _rename() async {
@@ -113,9 +114,11 @@ class _DocumentScreenState extends State<DocumentScreen> {
       _queued.add(p);
       _ocrQueue = _ocrQueue.then((_) async {
         final jpg = p.jpg;
+        final lang = widget.doc.ocrLang;
         try {
-          final r = await Ocr.recognize(p);
-          if (identical(p.jpg, jpg)) p.ocr = r; // 그 사이 필터를 바꿨으면 버린다
+          final r = await Ocr.recognize(p, lang: lang);
+          // 그 사이 필터를 바꿨거나 인식 언어를 바꿨으면 버린다
+          if (identical(p.jpg, jpg) && lang == widget.doc.ocrLang) p.ocr = r;
         } catch (e) {
           p.ocr = OcrResult([]);
           debugPrint('OCR 실패: $e');
@@ -136,7 +139,7 @@ class _DocumentScreenState extends State<DocumentScreen> {
         ? await pickAndScan(context)
         : await nav.push<List<ScanPage>>(MaterialPageRoute(builder: (_) => const CameraScreen()));
     if (fresh != null && fresh.isNotEmpty && mounted) {
-      await nav.push(MaterialPageRoute(builder: (_) => EditorScreen(pages: fresh)));
+      await nav.push(MaterialPageRoute(builder: (_) => EditorScreen(pages: fresh, ocrLang: widget.doc.ocrLang)));
     }
     if (fresh == null || fresh.isEmpty || !mounted) {
       // 새 문서인데 아무것도 안 찍었으면 닫기
@@ -150,7 +153,7 @@ class _DocumentScreenState extends State<DocumentScreen> {
 
   Future<void> _edit(int i) async {
     await Navigator.push(
-        context, MaterialPageRoute(builder: (_) => EditorScreen(pages: _pages, initial: i)));
+        context, MaterialPageRoute(builder: (_) => EditorScreen(pages: _pages, initial: i, ocrLang: widget.doc.ocrLang)));
     setState(() => _selected.removeWhere((p) => !_pages.contains(p)));
     _persist();
     _runOcr();

@@ -21,10 +21,13 @@ import 'theme.dart';
 /// 촬영 후 편집 화면: 필터 고르기, 회전, 자르기, 다시 찍기, 텍스트 추출.
 /// [pages] 목록을 직접 고친다.
 class EditorScreen extends StatefulWidget {
-  const EditorScreen({super.key, required this.pages, this.initial = 0});
+  const EditorScreen({super.key, required this.pages, this.initial = 0, this.ocrLang = OcrLang.korean});
 
   final List<ScanPage> pages;
   final int initial;
+
+  /// 이 문서의 글자 인식 언어
+  final OcrLang ocrLang;
 
   @override
   State<EditorScreen> createState() => _EditorScreenState();
@@ -686,7 +689,17 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _extractText() async {
     final p = _page;
     if (p.ocr == null) {
-      await _work(() async => p.ocr = await Ocr.recognize(p));
+      try {
+        await _work(() async => p.ocr = await Ocr.recognize(p, lang: widget.ocrLang));
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(e is OcrLangMissing
+                  ? '${e.lang.label} 언어를 아직 받지 않았습니다. 보관함 메뉴의 OCR 언어 추가에서 받아 주세요'
+                  : '글자를 읽지 못했습니다. 다시 시도해 주세요')));
+        }
+        return;
+      }
     }
     if (!mounted) return;
     final text = p.ocr!.text;
@@ -698,7 +711,7 @@ class _EditorScreenState extends State<EditorScreen> {
         initialChildSize: 0.6,
         builder: (_, scroll) => Column(children: [
           ListTile(
-            title: const Text('텍스트 추출 (한국어·영어)'),
+            title: Text('텍스트 추출 (${widget.ocrLang.label})'),
             trailing: TextButton.icon(
               icon: const Icon(Icons.copy),
               label: const Text('복사'),

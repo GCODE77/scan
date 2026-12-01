@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import 'doc_search.dart';
+import 'ocr.dart';
+import 'ocr_modules.dart';
 import 'storage.dart';
 import 'theme.dart';
 
@@ -45,6 +47,34 @@ class _DocNotesScreenState extends State<DocNotesScreen> {
     _tagCtl.clear();
   }
 
+  /// 글자 인식 언어를 바꾸고, 이미 읽은 페이지를 다시 읽을지 묻는다.
+  Future<void> _setLang(OcrLang lang) async {
+    final doc = widget.doc;
+    if (lang == doc.ocrLang) return;
+    // 아직 안 받은 언어면 그 자리에서 받기를 제안 (안 받으면 언어를 바꾸지 않는다)
+    if (!await ensureOcrLang(context, lang) || !mounted) return;
+    setState(() => doc.ocrLang = lang);
+    final read = doc.pages.where((p) => p.ocr != null).length;
+    if (read == 0 || !mounted) return;
+    final again = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('다시 인식할까요?'),
+        content: Text('글자 인식 언어를 ${lang.label}(으)로 바꿨습니다.\n이미 읽은 $read페이지를 새 언어로 다시 인식할까요?\n(나중에 하면 지금 글자가 그대로 남습니다)'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('나중에')),
+          FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('다시 인식')),
+        ],
+      ),
+    );
+    if (again == true) {
+      // 문서 화면으로 돌아가면 글자 없는 페이지를 다시 읽는다
+      for (final p in doc.pages) {
+        p.ocr = null;
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final doc = widget.doc;
@@ -85,6 +115,12 @@ class _DocNotesScreenState extends State<DocNotesScreen> {
                 ),
             ]),
           ],
+          const SizedBox(height: 24),
+          const _Head('글자 인식 언어'),
+          Wrap(spacing: 8, runSpacing: 4, children: [
+            for (final l in OcrLang.values)
+              ChoiceChip(label: Text(l.label), selected: doc.ocrLang == l, onSelected: (_) => _setLang(l)),
+          ]),
           const SizedBox(height: 24),
           const _Head('문서 메모'),
           TextField(

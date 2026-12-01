@@ -63,9 +63,11 @@ void main() {
     }
     expect(d.tags, isEmpty);
     expect(d.memo, '');
+    expect(d.ocrLang, 'ko');
     final out = jsonDecode(docToJsonString(d)) as Map<String, dynamic>;
     expect(out.containsKey('tags'), false);
     expect(out.containsKey('memo'), false);
+    expect(out.containsKey('ocrLang'), false);
     expect((out['pages'] as List).first.containsKey('memo'), false);
   });
 
