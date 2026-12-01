@@ -340,6 +340,93 @@ class _EditorScreenState extends State<EditorScreen> {
     _toast('$note · 되돌리기로 취소');
   }
 
+  /// 편 이미지 전체를 덮는 사각 윤곽의 원본 (영역 자르기 '복사본으로 추가'와 같은 방식).
+  Future<Detection> _wholeDet(Uint8List flat) async {
+    final (iw, ih) = await _imageSize(flat);
+    final w = iw.toDouble(), h = ih.toDouble();
+    return Detection(flat, iw, ih, PageShape.quad([Offset.zero, Offset(w, 0), Offset(w, h), Offset(0, h)], false), true);
+  }
+
+  /// 모자이크: 고른 영역을 블록으로 뭉갠다(여러 번 가능). 가린 정보가 원본에 남지 않도록 이 페이지의 원본을
+  /// 모자이크된 편 이미지로 바꾼다(같은 원본을 쓰는 양면 짝 페이지도 각자 자기 편 이미지로). 되돌리기는 이 화면 안에서만.
+  Future<void> _mosaic() async {
+    final p = _page;
+    final old = p.det;
+    final partners = _pages.where((q) => !identical(q, p) && identical(q.det, old)).length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('모자이크'),
+        content: SingleChildScrollView(
+          child: Text('이 페이지는 원래 사진으로 다시 펼 수 없게 됩니다(가린 정보를 원본에서도 지우기 위해).'
+              '${partners > 0 ? '\n\n양면 사진이라 짝 페이지도 지금 모습이 원본이 되어, 원래 사진으로 다시 펼 수 없게 됩니다.' : ''}'
+              '\n\n다른 문서로 이미 복사해 간 원본과 이미 구글 자동 백업에 올라간 예전 사진은 앱이 지울 수 없습니다.'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('취소')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('계속')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _push();
+    var count = 0;
+    while (mounted) {
+      final res = await Navigator.push<(Rect, bool)>(
+          context, MaterialPageRoute(builder: (_) => RectCropScreen(image: p.jpg, mosaic: true)));
+      if (res == null || !mounted) break;
+      final r = _toFlatRect(res.$1, p.quarterTurns);
+      final box = [r.left, r.top, r.right, r.bottom];
+      var failed = false;
+      await _work(() async {
+        try {
+          final flat = await compute(mosaicNorm, (p.flat, [box]));
+          final raw = p.rawFlat == null ? null : await compute(mosaicNorm, (p.rawFlat!, [box]));
+          final shared = _pages.where((q) => !identical(q, p) && identical(q.det, old)).toList();
+          final det = await _wholeDet(flat);
+          // 양면 짝은 각자 자기 편 이미지가 새 원본이 된다 (옛 원본은 아무도 안 써서 저장 때 지워진다)
+          final partnerDets = [for (final q in shared) await _wholeDet(q.flat)];
+          p.flat = flat;
+          p.rawFlat = raw;
+          p.det = det;
+          p.shape = det.shape;
+          p.part = 0;
+          for (final (i, q) in shared.indexed) {
+            q.det = partnerDets[i];
+            q.shape = partnerDets[i].shape;
+            q.part = 0;
+          }
+          await p.render();
+        } catch (e) {
+          debugPrint('모자이크 실패: $e');
+          failed = true;
+        }
+      });
+      if (failed) {
+        _toast('모자이크를 하지 못했어요. 다시 시도해 주세요');
+        break;
+      }
+      count++;
+      if (!mounted) return;
+      final more = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          content: const Text('가렸어요. 다른 곳도 가릴까요?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('끝내기')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('더 가리기')),
+          ],
+        ),
+      );
+      if (more != true) break;
+    }
+    if (count == 0) {
+      if (_history.isNotEmpty) _history.removeLast();
+      return;
+    }
+    _toast('가렸어요 · 되돌리기로 취소');
+  }
+
   /// ML Kit 배경 인식. 처음에는 구글 플레이 서비스가 모델을 내려받는 중일 수 있어, 그동안 기다리며 다시 시도한다.
   /// 대상 확신도(0~1)를 돌려주고, 쓸 수 없으면 null.
   Future<List<double>?> _segment(SubjectSegmenter seg, String path) async {
@@ -841,6 +928,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         onLongPress: _busy ? null : () => _rotate(-1)),
                     _Tool(Icons.crop, '윤곽 수정', _busy ? null : _crop),
                     _Tool(Icons.crop_free_rounded, '영역 자르기', _busy ? null : _areaCrop),
+                    _Tool(Icons.blur_on_rounded, '모자이크', _busy ? null : _mosaic),
                     // 누르면 이 페이지(다시 누르면 복원), 길게 누르면 모든 페이지
                     _Tool(_page.cutMask != null ? Icons.layers_clear_rounded : Icons.auto_awesome_rounded,
                         _page.cutMask != null ? '배경 복원' : '배경 제거', _busy ? null : _removeBg,
@@ -1028,6 +1116,8 @@ class _Snapshot {
         {
           for (final p in pages)
             p: (
+              det: p.det,
+              part: p.part,
               flat: p.flat,
               rawFlat: p.rawFlat,
               cutMask: p.cutMask,
@@ -1049,6 +1139,8 @@ class _Snapshot {
   final Map<
       ScanPage,
       ({
+        Detection det,
+        int part,
         Uint8List flat,
         Uint8List? rawFlat,
         Uint8List? cutMask,
@@ -1070,6 +1162,8 @@ class _Snapshot {
       ..addAll(pages);
     for (final MapEntry(key: p, value: s) in states.entries) {
       p
+        ..det = s.det
+        ..part = s.part
         ..flat = s.flat
         ..rawFlat = s.rawFlat
         ..cutMask = s.cutMask

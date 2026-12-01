@@ -36,8 +36,8 @@ class ScanPage {
   /// 보관함 파일 이름에 쓰는 고유 번호
   final String id;
 
-  /// 촬영 원본과 검출 결과 (자르기 화면에서 다시 쓴다)
-  final Detection det;
+  /// 촬영 원본과 검출 결과 (자르기 화면에서 다시 쓴다). 모자이크하면 모자이크된 편 이미지로 바뀐다.
+  Detection det;
   PageShape shape;
 
   /// 양면 사진이면 0=왼쪽, 1=오른쪽. 한 쪽이면 0.

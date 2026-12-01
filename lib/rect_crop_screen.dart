@@ -6,9 +6,12 @@ import 'theme.dart';
 /// 사각형 영역 자르기: 페이지에서 쓰고 싶은 부분(영수증·명함·사진 한 장 등)만 고른다.
 /// 결과: (고른 영역 — 이미지 크기에 대한 0~1 비율, 복사본으로 추가할지). 취소하면 null.
 class RectCropScreen extends StatefulWidget {
-  const RectCropScreen({super.key, required this.image});
+  const RectCropScreen({super.key, required this.image, this.mosaic = false});
 
   final Uint8List image;
+
+  /// true 면 모자이크용: 제목·버튼이 바뀌고 '이 영역 가리기' 하나만 둔다 (결과의 두 번째 값은 항상 false).
+  final bool mosaic;
 
   @override
   State<RectCropScreen> createState() => _RectCropScreenState();
@@ -129,10 +132,10 @@ class _RectCropScreenState extends State<RectCropScreen> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('영역 자르기'),
+          Text(widget.mosaic ? '모자이크' : '영역 자르기'),
           Text(
               cropPx == null
-                  ? '쓰고 싶은 부분만 사각형으로 고르세요'
+                  ? (widget.mosaic ? '가리고 싶은 부분을 사각형으로 고르세요' : '쓰고 싶은 부분만 사각형으로 고르세요')
                   : '${cropPx.width.round()} × ${cropPx.height.round()} px · 모서리·변을 끌어 조절',
               style: const TextStyle(fontSize: 12, color: Colors.white60)),
         ]),
@@ -210,6 +213,7 @@ class _RectCropScreenState extends State<RectCropScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
           child: Row(children: [
+            if (!widget.mosaic) ...[
             Expanded(
               child: SizedBox(
                 height: 52,
@@ -221,13 +225,14 @@ class _RectCropScreenState extends State<RectCropScreen> {
               ),
             ),
             const SizedBox(width: 12),
+            ],
             Expanded(
               child: SizedBox(
                 height: 52,
                 child: FilledButton.icon(
                   onPressed: px == null ? null : () => Navigator.pop(context, (_r, false)),
-                  icon: const Icon(Icons.crop_rounded),
-                  label: const Text('이 페이지 자르기'),
+                  icon: Icon(widget.mosaic ? Icons.blur_on_rounded : Icons.crop_rounded),
+                  label: Text(widget.mosaic ? '이 영역 가리기' : '이 페이지 자르기'),
                 ),
               ),
             ),

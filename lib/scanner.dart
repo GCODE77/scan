@@ -2026,6 +2026,32 @@ Future<Uint8List> cropNorm((Uint8List, List<double>, bool) args) async {
   return isMask ? cv.imencode('.png', c).$2 : _encode(c);
 }
 
+/// 모자이크 블록 한 변(픽셀): 영역의 짧은 변의 20%, 최소 12. 영역보다 크지 않게. (tools/verify_mosaic.py 와 같은 식)
+int mosaicBlock(int w, int h) {
+  final m = math.min(w, h);
+  return math.min(math.max(12, (m * 0.2).round()), m);
+}
+
+/// isolate에서 실행된다: 사진에서 사각형 영역들만 모자이크한다. 영역 밖 픽셀은 바뀌지 않는다.
+/// (데이터, 영역들 [왼쪽, 위, 오른쪽, 아래] 0~1 비율). 영역은 축소(INTER_AREA, 블록 평균)했다가 확대(INTER_NEAREST)한다.
+Future<Uint8List> mosaicNorm((Uint8List, List<List<double>>) args) async {
+  final (data, boxes) = args;
+  final img = cv.imdecode(data, cv.IMREAD_COLOR);
+  for (final r in boxes) {
+    final x0 = (r[0] * img.cols).round().clamp(0, img.cols - 1);
+    final y0 = (r[1] * img.rows).round().clamp(0, img.rows - 1);
+    final x1 = (r[2] * img.cols).round().clamp(x0 + 1, img.cols);
+    final y1 = (r[3] * img.rows).round().clamp(y0 + 1, img.rows);
+    final w = x1 - x0, h = y1 - y0;
+    final b = mosaicBlock(w, h);
+    final roi = img.region(cv.Rect(x0, y0, w, h));
+    final small = cv.resize(roi, ((w / b).ceil(), (h / b).ceil()), interpolation: cv.INTER_AREA);
+    final big = cv.resize(small, (w, h), interpolation: cv.INTER_NEAREST);
+    big.copyTo(roi);
+  }
+  return _encode(img);
+}
+
 /// isolate에서 실행된다: AI 모델을 쓸 수 없을 때의 배경 제거(OpenCV GrabCut). 사진 가장자리 4%는 배경으로 보고,
 /// 그 안쪽에서 대상을 찾는다. 배경이 단순할수록 잘 된다. 결과는 [buildCutMask]와 같은 마스크(PNG).
 Future<Uint8List> grabCutMask(Uint8List flat) async {
