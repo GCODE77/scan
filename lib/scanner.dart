@@ -5,6 +5,8 @@ import 'dart:ui' show Offset, Rect;
 
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
+import 'annotation_geom.dart';
+
 /// 페이지 윤곽. 위·아래 가장자리를 각각 조절점 5개(왼쪽 끝 → 오른쪽 끝)로 표현한다.
 /// 양면(spread) 모드에서는 가운데 점(인덱스 [kMid])이 책 가운데 접히는 선(제본선)이다.
 /// 가장자리 하나의 조절점 수 (양 끝 모서리 포함)
@@ -1339,6 +1341,12 @@ Future<Uint8List> stampPage((Uint8List, List<(Uint8List, double, double, double,
   final page = cv.imdecode(jpg, cv.IMREAD_COLOR);
   final pw = page.cols, ph = page.rows;
   final pd = Uint8List.fromList(page.data);
+  _blendStamps(pd, pw, ph, stamps);
+  return _encode(cv.Mat.fromList(ph, pw, cv.MatType.CV_8UC3, pd));
+}
+
+/// 투명 PNG들을 BGR 바이트 위에 섞는다 (서명과 글자 상자가 함께 쓴다).
+void _blendStamps(Uint8List pd, int pw, int ph, List<(Uint8List, double, double, double, double, int)> stamps) {
   for (final (png, l, t, w, h, turns) in stamps) {
     var s = cv.imdecode(png, cv.IMREAD_UNCHANGED);
     if (s.isEmpty || s.channels != 4) continue;
@@ -1365,6 +1373,19 @@ Future<Uint8List> stampPage((Uint8List, List<(Uint8List, double, double, double,
       }
     }
   }
+}
+
+/// isolate에서 실행된다: 페이지 위에 주석을 얹는다.
+/// (이미 필터·회전이 입혀진 JPG, 페이지 회전 수, 선 주석들, 글자 상자들 (PNG, 화면 기준 왼쪽·위·너비·높이, PNG 를 더 돌릴 90도 수))
+/// 선 그리기는 순수 Dart(annotation_geom.dart)라 PC 에서 시험한다.
+Future<Uint8List> annotatePage(
+    (Uint8List, int, List<Annotation>, List<(Uint8List, double, double, double, double, int)>) args) async {
+  final (jpg, turns, strokes, texts) = args;
+  final page = cv.imdecode(jpg, cv.IMREAD_COLOR);
+  final pw = page.cols, ph = page.rows;
+  final pd = Uint8List.fromList(page.data);
+  paintStrokes(pd, pw, ph, turns, strokes);
+  _blendStamps(pd, pw, ph, texts);
   return _encode(cv.Mat.fromList(ph, pw, cv.MatType.CV_8UC3, pd));
 }
 

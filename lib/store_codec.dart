@@ -38,6 +38,29 @@ class StampData {
   final int turns;
 }
 
+/// 주석 하나의 저장용 값 (선 또는 글자 상자). 글자 상자의 그림은 `ann_<페이지id>_<n>.png` 파일에 따로 있다.
+class AnnotationData {
+  AnnotationData.stroke({required this.kind, required this.color, required this.width, required this.pts})
+      : rect = null,
+        turns = 0;
+
+  AnnotationData.text({required Box this.rect, required this.turns})
+      : kind = 'txt',
+        color = 0,
+        width = 0,
+        pts = const [];
+
+  /// 'pen' | 'hl' | 'txt'
+  final String kind;
+  final int color;
+  final double width;
+  final List<Pt> pts;
+  final Box? rect;
+  final int turns;
+
+  bool get isText => kind == 'txt';
+}
+
 class OcrLineData {
   OcrLineData(this.text, this.box);
   final String text;
@@ -59,6 +82,7 @@ class PageData {
     this.strength = 1,
     this.cleaned = false,
     this.stamps = const [],
+    this.annotations = const [],
     this.ocr,
     this.hasMask = false,
     this.memo = '',
@@ -80,6 +104,9 @@ class PageData {
   final double strength;
   final bool cleaned;
   final List<StampData> stamps;
+
+  /// 손글씨·형광펜·글자 상자 (없으면 빈 목록, doc.json 에는 있을 때만 적힌다)
+  final List<AnnotationData> annotations;
 
   /// null 이면 글자 인식을 하지 않은 것
   final List<OcrLineData>? ocr;
@@ -103,6 +130,7 @@ class PageData {
         strength: strength,
         cleaned: cleaned,
         stamps: stamps,
+        annotations: annotations,
         ocr: ocr,
         hasMask: hasMask,
         memo: memo,
@@ -214,6 +242,15 @@ Map<String, dynamic> shapeToJson(ShapeData s) => {
       if (s.rightBow != kZeroPt) 'rightBow': [s.rightBow.$1, s.rightBow.$2],
     };
 
+Map<String, dynamic> annotationToJson(AnnotationData a) => a.isText
+    ? {'k': a.kind, 'l': a.rect!.$1, 't': a.rect!.$2, 'w': a.rect!.$3, 'h': a.rect!.$4, 'r': a.turns}
+    : {
+        'k': a.kind,
+        'c': a.color,
+        'w': a.width,
+        'p': [for (final p in a.pts) [p.$1, p.$2]],
+      };
+
 Map<String, dynamic> pageToJson(PageData p) => {
       'id': p.id,
       'src': p.src,
@@ -235,6 +272,7 @@ Map<String, dynamic> pageToJson(PageData p) => {
           : [
               for (final l in p.ocr!) {'t': l.text, 'b': [l.box.$1, l.box.$2, l.box.$3, l.box.$4]},
             ],
+      if (p.annotations.isNotEmpty) 'annotations': [for (final a in p.annotations) annotationToJson(a)],
       if (p.memo.isNotEmpty) 'memo': p.memo,
     };
 
@@ -264,6 +302,22 @@ ShapeData shapeFromJson(Map<String, dynamic> j) {
   return ShapeData(pts('top'), pts('bottom'), j['spread'], leftBow: bow('leftBow'), rightBow: bow('rightBow'));
 }
 
+AnnotationData annotationFromJson(Map<String, dynamic> j) {
+  final k = j['k'] as String;
+  if (k == 'txt') {
+    return AnnotationData.text(
+        rect: ((j['l'] as num).toDouble(), (j['t'] as num).toDouble(), (j['w'] as num).toDouble(),
+            (j['h'] as num).toDouble()),
+        turns: j['r'] as int);
+  }
+  return AnnotationData.stroke(
+    kind: k,
+    color: j['c'] as int,
+    width: (j['w'] as num).toDouble(),
+    pts: [for (final p in j['p'] as List) ((p[0] as num).toDouble(), (p[1] as num).toDouble())],
+  );
+}
+
 /// [files] 는 문서 폴더에 있는 파일 이름들. 주어지면 배경 제거 마스크가 있는지 알아낸다.
 PageData pageFromJson(Map<String, dynamic> pj, {Set<String>? files}) {
   final id = pj['id'] as String;
@@ -282,6 +336,9 @@ PageData pageFromJson(Map<String, dynamic> pj, {Set<String>? files}) {
     stamps: [
       for (final sj in ((pj['stamps'] as List?) ?? const []))
         StampData((sj['l'].toDouble(), sj['t'].toDouble(), sj['w'].toDouble(), sj['h'].toDouble()), sj['r']),
+    ],
+    annotations: [
+      for (final aj in ((pj['annotations'] as List?) ?? const [])) annotationFromJson(aj as Map<String, dynamic>),
     ],
     ocr: pj['ocr'] == null
         ? null
@@ -320,6 +377,9 @@ String pageFileName(String pageId) => 'page_$pageId.jpg';
 String maskFileName(String pageId) => 'mask_$pageId.png';
 String stampFileName(String pageId, int i) => 'stamp_${pageId}_$i.png';
 
+/// 글자 상자 그림 (i 는 annotations 목록 안의 순서)
+String annFileName(String pageId, int i) => 'ann_${pageId}_$i.png';
+
 const String kDocJson = 'doc.json';
 const String kThumbJpg = 'thumb.jpg';
 
@@ -330,6 +390,9 @@ Set<String> keepFiles(DocData d) {
     keep.addAll([srcFileName(p.src), flatFileName(p.id), pageFileName(p.id)]);
     for (var i = 0; i < p.stamps.length; i++) {
       keep.add(stampFileName(p.id, i));
+    }
+    for (var i = 0; i < p.annotations.length; i++) {
+      if (p.annotations[i].isText) keep.add(annFileName(p.id, i));
     }
     if (p.hasMask) keep.add(maskFileName(p.id));
   }

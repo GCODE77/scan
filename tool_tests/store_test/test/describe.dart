@@ -17,6 +17,7 @@ String descPage(PageData p) => [
       'strength=${p.strength}',
       'cleaned=${p.cleaned}',
       'stamps=${[for (final s in p.stamps) '${s.rect}/${s.turns}']}',
+      'ann=${[for (final a in p.annotations) '${a.kind}|${a.color}|${a.width}|${a.pts}|${a.rect}|${a.turns}']}',
       'ocr=${p.ocr == null ? 'null' : [for (final l in p.ocr!) '${l.text}|${l.box}']}',
       'mask=${p.hasMask}',
       'memo=${p.memo}',

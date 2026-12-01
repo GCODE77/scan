@@ -80,6 +80,7 @@ void main() {
       expect(p.file, 'page_x1.jpg');
       expect(parseEntryName('docs/abc/doc.json')!.file, 'doc.json');
       expect(parseEntryName('docs/abc/stamp_p_0.png') != null, true);
+      expect(parseEntryName('docs/abc/ann_p_1.png') != null, true); // 글자 주석 그림
     });
     test('parseEntryName 악성은 모두 null', () {
       for (final bad in [
@@ -120,6 +121,7 @@ void main() {
         'page_p0.jpg': rnd(3000, 3),
         'mask_p0.png': rnd(700, 4),
         'stamp_p0_0.png': rnd(200, 5),
+        'ann_p0_1.png': rnd(150, 8),
         'thumb.jpg': rnd(100, 6),
         'doc.json.tmp': [1, 2, 3], // 임시 파일은 제외
       });
@@ -134,6 +136,7 @@ void main() {
       final names = backupEntryNames(plan);
       expect(names.first, kBackupMarker);
       expect(names.skip(1).toList(), [
+        'docs/d1/ann_p0_1.png',
         'docs/d1/doc.json',
         'docs/d1/flat_p0.jpg',
         'docs/d1/mask_p0.png',

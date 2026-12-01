@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:google_mlkit_subject_segmentation/google_mlkit_subject_segmentation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'annotate_screen.dart';
+import 'annotation_geom.dart';
 import 'camera_screen.dart';
 import 'crop_screen.dart';
 import 'gallery_import.dart';
@@ -146,6 +148,11 @@ class _EditorScreenState extends State<EditorScreen> {
         if (!_pages.contains(p)) continue; // 작업 중에 지워진 페이지
         final (bytes, amount) = await job(p.flat);
         if (amount == 0) continue;
+        // 이미지를 돌렸으면 주석도 같은 각도로 (deskewPage 는 같은 크기로 중심 기준 회전)
+        if (rotates && p.annotations.isNotEmpty) {
+          final (w, h) = await _imageSize(p.flat);
+          p.annotations = rotateAnnotations(p.annotations, amount, w, h);
+        }
         p.flat = bytes;
         p.rawFlat = null; // 정리 취소용 원본은 이 보정과 어긋나므로 버린다 (되돌리기 버튼으로 취소)
         // 이미지를 돌렸으면 배경 제거 마스크도 같은 각도로
@@ -156,6 +163,65 @@ class _EditorScreenState extends State<EditorScreen> {
       if (changed == 0) _history.removeLast(); // 바뀐 게 없으면 되돌리기 기록도 남기지 않는다
     });
     return changed;
+  }
+
+  /// 이미지 크기만 읽는다 (그림을 다 풀지 않는다)
+  static Future<(int, int)> _imageSize(Uint8List bytes) async {
+    final buf = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final d = await ui.ImageDescriptor.encoded(buf);
+      final r = (d.width, d.height);
+      d.dispose();
+      return r;
+    } finally {
+      buf.dispose();
+    }
+  }
+
+  /// 손글씨·형광펜·글자 넣기 (이미 있으면 추가/모두 지우기 선택)
+  Future<void> _annotate() async {
+    final p = _page;
+    if (p.annotations.isNotEmpty) {
+      final act = await showModalBottomSheet<String>(
+        context: context,
+        builder: (s) => SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(
+                leading: const Icon(Icons.add_rounded),
+                title: const Text('손글씨·글자 더 넣기'),
+                onTap: () => Navigator.pop(s, 'add')),
+            ListTile(
+                leading: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                title: Text('이 페이지 손글씨·글자 모두 지우기 (${p.annotations.length}개)',
+                    style: const TextStyle(color: Colors.redAccent)),
+                onTap: () => Navigator.pop(s, 'clear')),
+          ]),
+        ),
+      );
+      if (act == null) return;
+      if (act == 'clear') {
+        await _work(() async {
+          _push();
+          p.annotations = [];
+          await p.render();
+        });
+        return;
+      }
+    }
+    if (!mounted) return;
+    final (fw, fh) = await _imageSize(p.flat);
+    if (!mounted) return;
+    final added = await Navigator.push<List<Annotation>>(
+        context,
+        MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (_) => AnnotateScreen(image: p.jpg, turns: p.quarterTurns, flatW: fw, flatH: fh)));
+    if (added == null || added.isEmpty || !mounted) return;
+    await _work(() async {
+      _push();
+      p.annotations = [...p.annotations, ...added];
+      await p.render();
+    });
   }
 
   void _toast(String msg) {
@@ -232,6 +298,9 @@ class _EditorScreenState extends State<EditorScreen> {
       _push();
       final flat = await compute(cropNorm, (p.flat, box, false));
       final mask = p.cutMask == null ? null : await compute(cropNorm, (p.cutMask!, box, true));
+      // 주석 좌표를 자르는 상자(cropNorm 과 같은 정수 픽셀 상자)로 다시 계산
+      final (fw, fh) = await _imageSize(p.flat);
+      final (kept, removed) = cropAnnotations(p.annotations, fw, fh, cropBoxPx(fw, fh, box));
       if (asCopy) {
         // 자른 부분이 곧 새 페이지의 원본이 된다 (윤곽 수정을 다시 해도 안전)
         final codec = await ui.instantiateImageCodec(flat);
@@ -243,7 +312,8 @@ class _EditorScreenState extends State<EditorScreen> {
           ..mode = p.mode
           ..strength = p.strength
           ..quarterTurns = p.quarterTurns
-          ..cutMask = mask;
+          ..cutMask = mask
+          ..annotations = kept; // 원래 페이지 주석은 그대로, 상자 안 주석만 새 좌표로 복사
         await copy.render();
         final at = _index + 1;
         setState(() {
@@ -260,8 +330,11 @@ class _EditorScreenState extends State<EditorScreen> {
         if (p.rawFlat != null) p.rawFlat = await compute(cropNorm, (p.rawFlat!, box, false));
         final hadStamps = p.stamps.isNotEmpty;
         p.stamps.clear(); // 서명 위치는 원래 페이지 기준이라 자르면 어긋난다
+        p.annotations = kept;
         await p.render();
-        note = hadStamps ? '잘랐어요 (서명은 위치가 어긋나 지웠어요)' : '잘랐어요';
+        note = '잘랐어요';
+        if (hadStamps) note += ' (서명은 위치가 어긋나 지웠어요)';
+        if (removed > 0) note += ' (잘린 밖으로 나간 손글씨·글자 $removed개를 지웠어요)';
       }
     });
     _toast('$note · 되돌리기로 취소');
@@ -441,7 +514,24 @@ class _EditorScreenState extends State<EditorScreen> {
     final p = _page;
     final shape = await Navigator.push<PageShape>(context,
         MaterialPageRoute(builder: (_) => CropScreen(detection: p.det, initial: p.shape)));
-    if (shape == null) return;
+    if (shape == null || !mounted) return;
+    // 다시 펴면 편 이미지가 바뀌어 주석 위치가 어긋나므로, 있으면 확인 뒤 지운다
+    final annCount = [for (final i in _group(p)) _pages[i].annotations.length].fold<int>(0, (a, b) => a + b);
+    if (annCount > 0) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: const Text('손글씨·글자가 지워져요'),
+          content: Text('윤곽을 다시 펴면 이 사진의 페이지에 넣은 손글씨·형광펜·글자 $annCount개의 위치가 어긋나서 지워져요. '
+              '계속할까요? (계속한 뒤에도 되돌리기로 취소할 수 있어요)'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('취소')),
+            FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('지우고 다시 펴기')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
     await _work(() async {
       _push();
       final flats = await compute(warpFlat, (p.det.jpg, shape));
@@ -768,6 +858,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     _Tool(Icons.waves_rounded, '물결무늬 지우기', _busy ? null : _moire,
                         onLongPress: _busy ? null : () => _moire(all: true)),
                     _Tool(Icons.draw_rounded, '서명', _busy ? null : _sign),
+                    _Tool(Icons.edit_rounded, '손글씨·글자', _busy ? null : _annotate),
                   ]),
                 ),
               ),
@@ -948,6 +1039,7 @@ class _Snapshot {
               shape: p.shape,
               ocr: p.ocr,
               stamps: [for (final st in p.stamps) Stamp(st.png, st.rect, turns: st.turns)],
+              annotations: List<Annotation>.of(p.annotations),
             ),
         },
         index,
@@ -968,6 +1060,7 @@ class _Snapshot {
         PageShape shape,
         OcrResult? ocr,
         List<Stamp> stamps,
+        List<Annotation> annotations,
       })> states;
   final int index;
 
@@ -990,6 +1083,7 @@ class _Snapshot {
       p.stamps
         ..clear()
         ..addAll(s.stamps);
+      p.annotations = List.of(s.annotations);
     }
   }
 }

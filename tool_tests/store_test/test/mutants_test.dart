@@ -53,6 +53,7 @@ void main() {
     expect(p['cleaned'], true);
     expect((p['stamps'] as List), isNotEmpty);
     expect(p['ocr'], isNotNull);
+    expect((p['annotations'] as List).length, 4);
     expect(p['memo'], isNotEmpty);
     expect((p['shape'] as J).containsKey('leftBow'), true);
     expect((p['shape'] as J).containsKey('rightBow'), true);
@@ -79,7 +80,8 @@ void main() {
 
   // 페이지 키
   for (final k in [
-    'id', 'src', 'w', 'h', 'detShape', 'shape', 'part', 'mode', 'turns', 'strength', 'cleaned', 'stamps', 'ocr', 'memo'
+    'id', 'src', 'w', 'h', 'detShape', 'shape', 'part', 'mode', 'turns', 'strength', 'cleaned', 'stamps', 'ocr', 'annotations',
+    'memo'
   ]) {
     caught('페이지 키 빠짐 $k', (j) => pg(j).remove(k));
   }
@@ -113,6 +115,32 @@ void main() {
   }
   caught('서명 개수 줄음', (j) => pg(j)['stamps'] = []);
   caught('서명 r 바뀜', (j) => ((pg(j)['stamps'] as List)[0] as J)['r'] = 0);
+
+  // 주석 키 (선: k c w p, 글자 상자: k l t w h r)
+  J an(J j, int i) => (pg(j)['annotations'] as List)[i] as J;
+  for (final k in ['k', 'c', 'w', 'p']) {
+    caught('주석(선) 키 빠짐 $k', (j) => an(j, 0).remove(k));
+    caught('주석(형광펜) 키 빠짐 $k', (j) => an(j, 2).remove(k));
+  }
+  for (final k in ['k', 'l', 't', 'w', 'h', 'r']) {
+    caught('주석(글자) 키 빠짐 $k', (j) => an(j, 1).remove(k));
+  }
+  caught('주석 전부 빠짐', (j) => pg(j)['annotations'] = []);
+  caught('주석 하나 빠짐', (j) => (pg(j)['annotations'] as List).removeLast());
+  caught('주석 순서 바뀜', (j) {
+    final l = pg(j)['annotations'] as List;
+    final r = l.reversed.toList();
+    l
+      ..clear()
+      ..addAll(r);
+  });
+  caught('주석 종류 바뀜 pen→hl', (j) => an(j, 0)['k'] = 'hl');
+  caught('주석 색 바뀜', (j) => an(j, 0)['c'] = 0xFF000000);
+  caught('주석 굵기 바뀜', (j) => an(j, 0)['w'] = 0.01);
+  caught('주석 점 하나 빠짐', (j) => (an(j, 0)['p'] as List).removeLast());
+  caught('주석 점 좌표 바뀜', (j) => (an(j, 2)['p'] as List)[1][0] = 0.9);
+  caught('주석 글자 상자 위치 바뀜', (j) => an(j, 1)['l'] = 0.0);
+  caught('주석 글자 상자 회전 바뀜', (j) => an(j, 3)['r'] = 0);
 
   // 글자 인식 키
   for (final k in ['t', 'b']) {

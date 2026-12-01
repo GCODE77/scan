@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'annotation_geom.dart';
 import 'scanner.dart';
 import 'signature.dart';
 
@@ -57,6 +58,9 @@ class ScanPage {
 
   /// 페이지에 얹은 서명들
   final List<Stamp> stamps = [];
+
+  /// 손글씨·형광펜·글자 상자 (편 이미지 기준 0~1 좌표, 서명과 별도)
+  List<Annotation> annotations = [];
   Uint8List jpg;
   OcrResult? ocr;
 
@@ -69,6 +73,16 @@ class ScanPage {
         ? flat
         : await compute(renderPage, (flat, mode, quarterTurns, null, strength));
     if (cutMask != null) out = await compute(applyCut, (out, cutMask!, quarterTurns));
+    // 주석: 필터·회전 뒤, 서명 앞
+    if (annotations.isNotEmpty) {
+      final texts = <(Uint8List, double, double, double, double, int)>[];
+      for (final a in annotations) {
+        if (!a.isText) continue;
+        final (extra, r) = textPlacement(a, quarterTurns);
+        texts.add((a.png!, r.$1, r.$2, r.$3, r.$4, extra));
+      }
+      out = await compute(annotatePage, (out, quarterTurns, [for (final a in annotations) if (!a.isText) a], texts));
+    }
     if (stamps.isNotEmpty) {
       out = await compute(stampPage, (
         out,

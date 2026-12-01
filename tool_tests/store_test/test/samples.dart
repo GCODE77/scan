@@ -27,6 +27,7 @@ J rawPage(String id, String src,
     bool cleaned = false,
     List<List<double>> stamps = const [],
     List<List<Object>>? ocr,
+    List<J> annotations = const [],
     String memo = '',
     bool old = false}) {
   final m = <String, dynamic>{
@@ -51,6 +52,7 @@ J rawPage(String id, String src,
         : [
             for (final l in ocr) {'t': l[0], 'b': l[1]},
           ];
+    if (annotations.isNotEmpty) m['annotations'] = annotations;
     if (memo.isNotEmpty) m['memo'] = memo;
   }
   return m;
@@ -96,11 +98,29 @@ class Sample {
       for (var i = 0; i < (st?.length ?? 0); i++) {
         k.add('stamp_${id}_$i.png');
       }
+      final an = p['annotations'] as List?;
+      for (var i = 0; i < (an?.length ?? 0); i++) {
+        if ((an![i] as J)['k'] == 'txt') k.add('ann_${id}_$i.png');
+      }
       if (maskIds.contains(id)) k.add('mask_$id.png');
     }
     return k;
   }
 }
+
+/// 주석 JSON (store_codec 의 annotationToJson 과 따로 손으로 적었다)
+J rawPen(int color, double width, List<List<double>> pts, {bool hl = false}) =>
+    {'k': hl ? 'hl' : 'pen', 'c': color, 'w': width, 'p': pts};
+
+J rawTxt(double l, double t, double w, double h, int r) => {'k': 'txt', 'l': l, 't': t, 'w': w, 'h': h, 'r': r};
+
+/// 펜 + 글자 + 형광펜 + 글자 (글자 상자가 목록 순서 1, 3번째라서 파일 번호가 0부터가 아니다)
+final annMix = <J>[
+  rawPen(0xFF111111, 0.005, [[0.1, 0.2], [0.15, 0.25], [0.2, 0.2]]),
+  rawTxt(0.25, 0.5, 0.3, 0.05, 0),
+  rawPen(0xFFFFEE58, 0.022, [[0.3, 0.3], [0.7, 0.31]], hl: true),
+  rawTxt(0.5, 0.75, 0.2, 0.1, 3),
+];
 
 final ocrA = [
   ['안녕하세요 테스트', [1.0, 2.0, 30.5, 10.0]],
@@ -134,7 +154,7 @@ List<Sample> allSamples() {
             'd12',
             [
               rawPage('p12a', 's12', part: 0, shape: bowShape, detShape: detBow, mode: 'gray', turns: 1,
-                  strength: 0.65, cleaned: true, stamps: [[1, 2, 3, 4, 2]], ocr: ocrA, memo: '첫 장 메모\n둘째 줄'),
+                  strength: 0.65, cleaned: true, stamps: [[1, 2, 3, 4, 2]], ocr: ocrA, annotations: annMix, memo: '첫 장 메모\n둘째 줄'),
               rawPage('p12b', 's12', part: 1, shape: bowShape, detShape: detBow, mode: 'bw', turns: 3, strength: 1.5),
               rawPage('p12c', 's12c', ocr: []),
             ],
@@ -151,6 +171,12 @@ List<Sample> allSamples() {
     Sample('페이지 메모', rawDoc('d16', [rawPage('p16a', 's16a', memo: '메모A'), rawPage('p16b', 's16b')])),
     Sample('태그+문서 메모+페이지 메모+OCR',
         rawDoc('d17', [rawPage('p17', 's17', memo: '페이지', ocr: ocrA)], tags: ['x'], memo: '문서')),
+    Sample('주석 있음(여러 페이지)',
+        rawDoc('d19', [
+          rawPage('p19a', 's19', annotations: annMix, turns: 2),
+          rawPage('p19b', 's19b', annotations: [rawPen(0xFFC62828, 0.0025, [[0.5, 0.5]])]),
+          rawPage('p19c', 's19c'),
+        ])),
     Sample('옛 문서 폴더 있음 한 장', rawDoc('d18', [rawPage('p18', 's18', old: true)], folder: 'F', old: true),
         exactString: false),
   ];

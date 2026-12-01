@@ -1,7 +1,7 @@
 # 북스캔 — 세션 핸드오프
 
 - 최종 갱신: 2026-11-02
-- 배포된 최신: **v0.34.0** (https://github.com/GCODE77/scan/releases/latest) — 2026-11-03 배포
+- 배포된 최신: **v0.35.0** (https://github.com/GCODE77/scan/releases/latest) — 2026-11-03 배포
 - 저작권: © 2026 GLORY KIM
 - 저장소: GCODE77/scan (main). 앱은 이 저장소의 최신 릴리스를 확인해 스스로 업데이트한다.
 
@@ -22,6 +22,7 @@
 | `scanner.dart` | OpenCV 엔진 전부: 검출, 펴기(`_dewarp`), 필터(`_applyMode`), 자석, 자동 정리, 빛반사, 기울기, 선명도, 긴 사진 |
 | `save_sheet.dart` | 저장 시트(형식 6종 다중 선택, ZIP, 프리셋), `runSave`, PDF/DOCX 생성, 공유 시트 |
 | `doc_search.dart`·`text_export.dart` | 순수: 태그 다듬기·검색 매칭 / TXT·DOCX 조립(메모 포함). 화면은 `doc_notes_screen.dart` |
+| `annotation_geom.dart`·`annotate_screen.dart` | 주석(M3): 편 이미지 기준 0~1 좌표 레이어 `annotations`(서명 stamps 와 별개), 좌표 변환(회전·영역 자르기·복사본·기울기)과 선 그리기(순수 Dart). 글자 상자 그림은 `ann_<페이지id>_<n>.png`(keep 포함, 백업 자동 포함). 윤곽 다시 펴기 시 확인 후 지움 |
 | `store_codec.dart` | **doc.json 직렬화·keep(남길 파일) 계산 순수 함수.** Store의 save/load/setFolder/shrinkOriginals가 모두 이것을 쓴다. **모르는 키는 버리므로 새 필드는 반드시 여기에 먼저 추가**하고 왕복 검사에 견본을 더할 것. 시험: `%TEMP%/claude/store_test` 에서 `sh sync.sh && dart test`(73개, 합성 견본 12종) |
 | `docs_snapshot.dart`·`pre_update_guard.dart` | v0.30.0 첫 실행 보호 복사(docs_before_v030), 앱 정보의 버전 글자 길게 누르기로 되돌리기. 다음 릴리스에서 지울 예정 |
 | `backup_core.dart` | 백업 ZIP 순수 로직(파일 목록, 형식 번호 `bookscan_backup.json` format 1, ID 바꾸기, 경로 탈출 방어). PC 테스트: `%TEMP%/claude/backup_test` 에서 `sh sync.sh && dart test` |
@@ -75,7 +76,8 @@
 
 ## 6. 현재 상태와 다음 할 일
 
-- **v0.34.0 (배포 완료)**: 추가 5-2단계(오너 요청). 편집 도구 '워터마크 지우기'(`removeWatermarkPage`: 종이보다 연한 층만, 진한 글씨 보호, 첫 사용 책임 안내 wm_notice_seen)와 '물결무늬 지우기'(`removeMoirePage`: DFT 주기 피크 노치, 피크 40개 넘으면 손대지 않음). Python 이식 합성 시험 `tools/verify_watermark_moire.py`(numpy가 사용자 site-packages 라 `python -I` 로는 안 돎). 임계값은 합성 기준이라 실제 사진에서 조정 필요 가능. 이후 계획 단계 버전은 하나씩 밀림(6단계=v0.35.0…). APK 72,478,487바이트.
+- **v0.35.0 (배포 완료)**: 계획 6단계 주석. store_test 176+1 skip(변종 97개), 기울기 좌표 최대 0.42px(`tools/verify_annotation_geom.py`). 한계: 기존 주석 개별 수정 불가, 글자 상자는 그림만 저장. APK 72,544,279바이트.
+- v0.34.0 (배포 완료): 추가 5-2단계(오너 요청). 편집 도구 '워터마크 지우기'(`removeWatermarkPage`: 종이보다 연한 층만, 진한 글씨 보호, 첫 사용 책임 안내 wm_notice_seen)와 '물결무늬 지우기'(`removeMoirePage`: DFT 주기 피크 노치, 피크 40개 넘으면 손대지 않음). Python 이식 합성 시험 `tools/verify_watermark_moire.py`(numpy가 사용자 site-packages 라 `python -I` 로는 안 돎). 임계값은 합성 기준이라 실제 사진에서 조정 필요 가능. 이후 계획 단계 버전은 하나씩 밀림(6단계=v0.35.0…). APK 72,478,487바이트.
 - v0.33.0 (배포 완료): 계획 5단계. 저장 시트 '배치'(기본/콜라주 2·4·6·9장/ID 카드 85.6×54mm). 순수 좌표 `layout_calc.dart`, PDF `layout_pdf.dart`, JPG `layout_render.dart`. output_test 34개, ID 카드 PDF 실측 오차 0.000mm. 알려진 약점: measure_pdf.py 의 콜라주 장수 검사가 잘못된 N 에도 PASS(좌표는 단위 테스트로 검사). APK 72,478,219바이트.
 - v0.32.0 (배포 완료): 계획 4단계. 인쇄(printing 5.15.1, 저장 시트 설정 따름·암호 제외), 사진 워터마크(JPG·PNG·긴 사진, 끄면 출력 동일), 암호 ZIP(WinZip AES-256, 윈도우 기본 해제 미확인). APK 72,347,151바이트.
 - **PC 테스트는 프로젝트 안 `tool_tests/`(store_test 129, backup_test 19, output_test)에 영구 보관**. 임시 폴더에 두었다가 2026-12-01 정리로 사라진 적 있음. **빌드 복사본은 `C:ookscan_build`**(로그 `build.log` 그 안), 분석은 `%TEMP%/claude/scan_chk`(지워지면 다시 만들기).

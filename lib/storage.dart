@@ -5,6 +5,7 @@ import 'dart:ui' show Offset, Rect;
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'annotation_geom.dart';
 import 'doc_search.dart';
 import 'ocr.dart';
 import 'scanner.dart';
@@ -51,6 +52,7 @@ class ScanDoc {
 ///              `src_<id>.jpg`    촬영 원본 (자르기를 다시 할 때 필요)
 ///              `flat_<id>.jpg`    편 이미지 (필터 적용 전)
 ///              `page_<id>.jpg`    최종 이미지
+///              `ann_<id>_<n>.png` 글자 상자 그림 (손글씨·형광펜은 doc.json 에 점으로)
 ///              thumb.jpg        보관함 썸네일
 ///
 /// doc.json 의 JSON 변환과 '남길 파일' 계산은 순수 함수인 store_codec.dart 에 있다.
@@ -138,6 +140,18 @@ class Store {
         p.stamps.add(Stamp(await f.readAsBytes(), Rect.fromLTWH(sd.rect.$1, sd.rect.$2, sd.rect.$3, sd.rect.$4),
             turns: sd.turns));
       }
+      // 글자 상자는 파일 번호가 annotations 안 순서라서 순서대로 읽는다 (파일이 없으면 그 상자만 건너뜀)
+      final anns = <Annotation>[];
+      for (final (i, ad) in pd.annotations.indexed) {
+        if (!ad.isText) {
+          anns.add(Annotation.stroke(kind: ad.kind, color: ad.color, width: ad.width, pts: ad.pts));
+          continue;
+        }
+        final f = File('${dir.path}/${annFileName(id, i)}');
+        if (!await f.exists()) continue;
+        anns.add(Annotation.text(rect: ad.rect!, turns: ad.turns, png: await f.readAsBytes()));
+      }
+      p.annotations = anns;
       if (pd.ocr != null) {
         p.ocr = OcrResult([
           for (final l in pd.ocr!) OcrLine(l.text, Rect.fromLTWH(l.box.$1, l.box.$2, l.box.$3, l.box.$4)),
@@ -203,6 +217,9 @@ class Store {
       for (final (i, st) in p.stamps.indexed) {
         await File('${dir.path}/${stampFileName(p.id, i)}').writeAsBytes(st.png);
       }
+      for (final (i, a) in p.annotations.indexed) {
+        if (a.isText) await File('${dir.path}/${annFileName(p.id, i)}').writeAsBytes(a.png!);
+      }
       final last = _saved[p];
       if (last == null || !identical(last.$1, p.flat)) {
         await File('${dir.path}/${flatFileName(p.id)}').writeAsBytes(p.flat);
@@ -261,6 +278,12 @@ class Store {
               stamps: [
                 for (final st in p.stamps)
                   StampData((st.rect.left, st.rect.top, st.rect.width, st.rect.height), st.turns),
+              ],
+              annotations: [
+                for (final a in p.annotations)
+                  a.isText
+                      ? AnnotationData.text(rect: a.rect!, turns: a.turns)
+                      : AnnotationData.stroke(kind: a.kind, color: a.color, width: a.width, pts: a.pts),
               ],
               ocr: p.ocr == null
                   ? null

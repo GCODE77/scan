@@ -4,7 +4,7 @@ set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="${APP_LIB:-$HERE/../../lib}"
 mkdir -p "$HERE/lib"
-for f in store_codec.dart doc_search.dart text_export.dart docs_snapshot.dart; do
+for f in store_codec.dart annotation_geom.dart doc_search.dart text_export.dart docs_snapshot.dart; do
   cp "$SRC/$f" "$HERE/lib/$f"
 done
 echo "synced from $SRC"
