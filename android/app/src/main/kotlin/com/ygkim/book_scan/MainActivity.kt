@@ -22,6 +22,7 @@ import java.io.FileOutputStream
  *  - openFile(destDir): 파일 고르기 창(ACTION_OPEN_DOCUMENT)으로 고른 파일을 destDir/import.zip 으로 조금씩 복사
  * 비밀폴더용 채널 'bookscan/secure':
  *  - setSecure(on): 창에 FLAG_SECURE 를 켜고 끈다(켜져 있는 동안 스크린샷·최근 앱 미리보기가 검게 나온다)
+ * 명함 → 연락처 채널 'bookscan/contacts' 는 ContactsBridge.kt (13단계).
  * 결과는 {status: saved|ok|cancel|error, message?, path?, size?}. 파일 전체를 메모리에 올리지 않는다.
  */
 // local_auth(지문·화면 잠금)가 FragmentActivity 를 요구해서 FlutterFragmentActivity 를 쓴다.
@@ -29,10 +30,12 @@ class MainActivity : FlutterFragmentActivity() {
     private var pending: MethodChannel.Result? = null
     private var pendingArg: String? = null
     private val main = Handler(Looper.getMainLooper())
+    private var contacts: ContactsBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         OcrModules(this, flutterEngine.dartExecutor.binaryMessenger).attach()
+        contacts = ContactsBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bookscan/secure")
             .setMethodCallHandler { call, result ->
                 if (call.method == "setSecure") {
@@ -94,6 +97,11 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (contacts?.onPermissionResult(requestCode) == true) return
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     private fun fail(msg: String): Map<String, Any?> = mapOf("status" to "error", "message" to msg)

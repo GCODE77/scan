@@ -4,4 +4,4 @@
 D="$(cd "$(dirname "$0")" && pwd)"
 SRC="${APP_LIB:-$D/../../lib}"
 mkdir -p "$D/lib"
-for f in output_calc layout_calc layout_pdf table_calc xlsx_writer text_export; do cp "$SRC/$f.dart" "$D/lib/$f.dart" || exit 1; done && echo synced
+for f in output_calc layout_calc layout_pdf table_calc xlsx_writer text_export card_parse; do cp "$SRC/$f.dart" "$D/lib/$f.dart" || exit 1; done && echo synced
