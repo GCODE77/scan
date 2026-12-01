@@ -13,6 +13,8 @@ import 'ocr.dart' show newId;
 import 'storage.dart';
 import 'theme.dart';
 import 'updater.dart';
+import 'vault_auth.dart';
+import 'vault_calc.dart';
 
 const _channel = MethodChannel('bookscan/backup');
 
@@ -52,6 +54,64 @@ Future<void> _alert(BuildContext context, String title, String body) => showDial
       ),
     );
 
+/// 암호 입력 창. [confirm] 이면 두 번 입력받아 같은지 확인한다(만들 때). 취소하면 null.
+Future<String?> _askPassword(BuildContext context,
+    {required String title, required String message, bool confirm = false, String? error}) {
+  final a = TextEditingController(), b = TextEditingController();
+  String? err = error;
+  return showDialog<String>(
+    context: context,
+    barrierDismissible: false,
+    builder: (d) => StatefulBuilder(
+      builder: (d, set) => AlertDialog(
+        icon: const Icon(Icons.lock_rounded, color: AppColors.accent, size: 32),
+        title: Text(title),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(message, style: const TextStyle(height: 1.5, fontSize: 13)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: a,
+              obscureText: true,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: '백업 암호', prefixIcon: Icon(Icons.key_rounded)),
+            ),
+            if (confirm) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: b,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: '암호 한 번 더', prefixIcon: Icon(Icons.key_rounded)),
+              ),
+            ],
+            if (err != null) ...[
+              const SizedBox(height: 8),
+              Text(err!, style: const TextStyle(color: Colors.redAccent, height: 1.4)),
+            ],
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d), child: const Text('취소')),
+          FilledButton(
+            onPressed: () {
+              final e = confirm ? checkBackupPassword(a.text, b.text) : (a.text.isEmpty ? '암호를 입력해 주세요.' : null);
+              if (e != null) {
+                set(() => err = e);
+              } else {
+                Navigator.pop(d, a.text);
+              }
+            },
+            child: const Text('확인'),
+          ),
+        ],
+      ),
+    ),
+  ).whenComplete(() {
+    a.dispose();
+    b.dispose();
+  });
+}
+
 /// 진행 중 창. 돌려준 함수를 부르면 닫힌다.
 VoidCallback _showProgress(BuildContext context, String title, ValueNotifier<(int, int)?> progress) {
   final nav = Navigator.of(context, rootNavigator: true);
@@ -86,17 +146,22 @@ VoidCallback _showProgress(BuildContext context, String title, ValueNotifier<(in
 // ── 백그라운드(Isolate)에서 ZIP 만들기·풀기. 화면이 멈추지 않게 한다. ──
 
 class _ZipJob {
-  _ZipJob(this.port, this.zip, this.docs, this.app);
+  _ZipJob(this.port, this.zip, this.docs, this.app, this.password);
   final SendPort port;
   final String zip;
   final List<BackupDoc> docs;
   final String app;
+  final String? password;
 }
 
 void _zipEntry(_ZipJob j) {
   try {
     writeBackupZip(
-        zipPath: j.zip, docs: j.docs, appVersion: j.app, onDoc: (i, n) => j.port.send([i, n]));
+        zipPath: j.zip,
+        docs: j.docs,
+        appVersion: j.app,
+        password: j.password,
+        onDoc: (i, n) => j.port.send([i, n]));
     j.port.send('done');
   } catch (_) {
     j.port.send('error');
@@ -104,7 +169,8 @@ void _zipEntry(_ZipJob j) {
 }
 
 class _ImportJob {
-  _ImportJob(this.port, this.zip, this.root, this.existing, this.policy);
+  _ImportJob(this.port, this.zip, this.root, this.existing, this.policy, this.password);
+  final String? password;
   final SendPort port;
   final String zip;
   final String root;
@@ -120,6 +186,7 @@ void _importEntry(_ImportJob j) {
         existingIds: j.existing,
         policy: j.policy,
         makeId: newId,
+        password: j.password,
         onDoc: (i, n) => j.port.send([i, n]));
     j.port.send({'imported': r.imported, 'copied': r.copied, 'skipped': r.skipped, 'failed': r.failed});
   } catch (_) {
@@ -151,10 +218,28 @@ Future<Object> _run<J>(void Function(J) entry, J Function(SendPort) makeJob, voi
 
 class Backup {
   /// 보관함의 [docs] 를 백업 ZIP 으로 묶어 저장 위치를 고르게 한다.
-  static Future<void> create(BuildContext context, List<ScanDoc> docs) async {
+  /// 잠긴(비밀폴더) 문서가 하나라도 들어 있으면 본인 확인을 거치고(비밀폴더가 이미 열려 있으면 [vaultUnlocked]) 암호를 반드시 받아 암호 ZIP 으로 만든다.
+  static Future<void> create(BuildContext context, List<ScanDoc> docs, {bool vaultUnlocked = false}) async {
     if (docs.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('백업할 문서가 없습니다')));
       return;
+    }
+    String? password;
+    if (backupNeedsPassword(docs.map((d) => d.locked))) {
+      if (!vaultUnlocked) {
+        final (ok, msg) = await VaultAuth.authenticate(reason: '비밀폴더 문서가 들어 있는 백업입니다. 본인 확인이 필요합니다');
+        if (!ok) {
+          if (msg != null && context.mounted) await _alert(context, '백업을 시작하지 못했습니다', msg);
+          return;
+        }
+      }
+      if (!context.mounted) return;
+      password = await _askPassword(context,
+          title: '백업 암호 정하기',
+          message: '비밀폴더 문서가 ${docs.where((d) => d.locked).length}개 들어 있어 백업 파일에 암호를 걸어야 합니다. '
+              '이 암호를 잊으면 백업을 열 수 없습니다. 안전한 곳에 적어 두세요.',
+          confirm: true);
+      if (password == null) return;
     }
     final root = await _docsRoot();
     final tmp = await getTemporaryDirectory();
@@ -188,7 +273,7 @@ class Backup {
     final close = _showProgress(context, '백업 파일 만드는 중', progress);
     Object res;
     try {
-      res = await _run(_zipEntry, (port) => _ZipJob(port, zip, plan, app), (i, n) {
+      res = await _run(_zipEntry, (port) => _ZipJob(port, zip, plan, app, password), (i, n) {
         progress.value = (i, n);
       });
     } catch (_) {
@@ -211,7 +296,8 @@ class Backup {
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (d) => _BackupDoneDialog(path: zip, name: name, docCount: plan.length, size: File(zip).lengthSync()),
+        builder: (d) => _BackupDoneDialog(
+            path: zip, name: name, docCount: plan.length, size: File(zip).lengthSync(), encrypted: password != null),
       );
     } finally {
       _delete(zip);
@@ -259,8 +345,29 @@ class Backup {
       }
       // 3) 형식 번호와 문서 목록 확인
       BackupInfo info;
+      String? password;
       try {
         info = inspectBackup(zip);
+      } on BackupPasswordException {
+        // 암호 백업: 맞는 암호가 나올 때까지 묻는다 (취소하면 중단)
+        String? error;
+        BackupInfo? got;
+        while (got == null) {
+          if (!context.mounted) return;
+          final pw = await _askPassword(context,
+              title: '백업 암호', message: '이 백업은 암호가 걸려 있습니다. 백업을 만들 때 정한 암호를 입력해 주세요.', error: error);
+          if (pw == null) return;
+          try {
+            got = inspectBackup(zip, password: pw);
+            password = pw;
+          } on BackupPasswordException {
+            error = '암호가 맞지 않습니다. 다시 입력해 주세요.';
+          } on BackupException catch (e) {
+            if (context.mounted) await _alert(context, '가져올 수 없는 파일입니다', e.message);
+            return;
+          }
+        }
+        info = got;
       } on BackupException catch (e) {
         await _alert(context, '가져올 수 없는 파일입니다', e.message);
         return;
@@ -268,6 +375,7 @@ class Backup {
         await _alert(context, '가져올 수 없는 파일입니다', '백업 파일이 아니거나 손상된 파일입니다.');
         return;
       }
+      if (!context.mounted) return;
       if (info.docs.isEmpty) {
         await _alert(context, '가져올 문서가 없습니다', '이 백업 파일에는 문서가 들어 있지 않습니다.');
         return;
@@ -305,7 +413,7 @@ class Backup {
       final close = _showProgress(context, '문서 가져오는 중', progress);
       Object res;
       try {
-        res = await _run(_importEntry, (port) => _ImportJob(port, zip, root, existing, policy),
+        res = await _run(_importEntry, (port) => _ImportJob(port, zip, root, existing, policy, password),
             (i, n) => progress.value = (i, n));
       } catch (_) {
         res = 'error';
@@ -342,7 +450,9 @@ class Backup {
 
 /// 백업 파일이 준비된 뒤: 저장 위치 고르기(주) / 공유로 보내기(보조) / 닫기(임시 파일 삭제).
 class _BackupDoneDialog extends StatefulWidget {
-  const _BackupDoneDialog({required this.path, required this.name, required this.docCount, required this.size});
+  const _BackupDoneDialog(
+      {required this.path, required this.name, required this.docCount, required this.size, this.encrypted = false});
+  final bool encrypted;
   final String path;
   final String name;
   final int docCount;
@@ -403,6 +513,11 @@ class _BackupDoneDialogState extends State<_BackupDoneDialog> {
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('문서 ${widget.docCount}개 · ${_mb(widget.size)}', style: const TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 10),
+          if (widget.encrypted) ...[
+            const Text('암호가 걸린 백업입니다. 가져올 때 암호를 물어봅니다.',
+                style: TextStyle(height: 1.5, fontSize: 13, color: AppColors.accent)),
+            const SizedBox(height: 6),
+          ],
           const Text(
             '저장할 위치를 고르면 그 위치에 파일이 만들어집니다. 안전한 곳(드라이브, 컴퓨터 등)에 꼭 한 벌 두세요. '
             '창을 닫으면 지금 만든 임시 파일은 지워집니다.',

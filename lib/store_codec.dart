@@ -155,6 +155,7 @@ class DocData {
     this.tags = const [],
     this.memo = '',
     this.ocrLang = kOcrLangDefault,
+    this.locked = false,
   });
 
   final String id;
@@ -163,6 +164,9 @@ class DocData {
   final DateTime updated;
   final String? folder;
   final List<PageData> pages;
+
+  /// 비밀폴더 문서인지 (true 일 때만 doc.json 에 적힌다)
+  final bool locked;
 
   /// 글자 인식 언어 코드 (기본값이면 doc.json 에는 적히지 않는다)
   final String ocrLang;
@@ -181,7 +185,8 @@ class DocData {
           bool clearFolder = false,
           List<String>? tags,
           String? memo,
-          String? ocrLang}) =>
+          String? ocrLang,
+          bool? locked}) =>
       DocData(
         id: id,
         name: name ?? this.name,
@@ -192,13 +197,14 @@ class DocData {
         tags: tags ?? this.tags,
         memo: memo ?? this.memo,
         ocrLang: ocrLang ?? this.ocrLang,
+        locked: locked ?? this.locked,
       );
 }
 
 /// 보관함 목록용: 페이지를 읽지 않고 얻는 정보.
 class DocHeader {
   DocHeader(this.id, this.name, this.created, this.updated, this.folder, this.pageCount,
-      {this.tags = const [], this.memo = '', this.ocrLang = kOcrLangDefault, this.ocrTexts = const [], this.pageMemos = const []});
+      {this.tags = const [], this.memo = '', this.ocrLang = kOcrLangDefault, this.ocrTexts = const [], this.pageMemos = const [], this.locked = false});
   final String id;
   final String name;
   final DateTime created;
@@ -208,6 +214,9 @@ class DocHeader {
   final List<String> tags;
   final String memo;
   final String ocrLang;
+
+  /// 비밀폴더 문서인지
+  final bool locked;
 
   /// 검색용: 페이지마다 OCR 글자 한 덩어리 (null 이면 글자 인식을 안 한 페이지). doc.json 에 따로 적지 않고 읽을 때 만든다.
   final List<String?> ocrTexts;
@@ -241,6 +250,7 @@ DocHeader docHeaderFromJson(Map<String, dynamic> j) {
     ocrLang: ocrLangFromJson(j['ocrLang']),
     ocrTexts: texts,
     pageMemos: memos,
+    locked: j['locked'] == true,
   );
 }
 
@@ -299,6 +309,7 @@ Map<String, dynamic> docToJson(DocData d) => {
       if (d.tags.isNotEmpty) 'tags': d.tags,
       if (d.memo.isNotEmpty) 'memo': d.memo,
       if (d.ocrLang != kOcrLangDefault) 'ocrLang': d.ocrLang,
+      if (d.locked) 'locked': true,
       'pages': [for (final p in d.pages) pageToJson(p)],
     };
 
@@ -377,6 +388,7 @@ DocData docFromJson(Map<String, dynamic> j, {Set<String>? files}) => DocData(
       tags: tagsFromJson(j['tags']),
       memo: (j['memo'] as String?) ?? '',
       ocrLang: ocrLangFromJson(j['ocrLang']),
+      locked: j['locked'] == true,
     );
 
 // ── 파일 이름 ──
@@ -422,6 +434,9 @@ DocData withFolder(DocData d, String? folder) => d.copyWith(folder: folder, clea
 
 /// 태그만 바꾼 문서. updated 는 그대로.
 DocData withTags(DocData d, List<String> tags) => d.copyWith(tags: tags);
+
+/// 비밀폴더 여부만 바꾼 문서. updated 는 그대로.
+DocData withLocked(DocData d, bool locked) => d.copyWith(locked: locked);
 
 /// 원본을 줄일 배율. 줄일 필요가 없으면(0.95 이상) 1.
 double shrinkScale(int w, int h, int maxSide) {

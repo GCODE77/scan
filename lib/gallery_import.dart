@@ -5,11 +5,12 @@ import 'package:image_picker/image_picker.dart';
 import 'ocr.dart';
 import 'scanner.dart';
 import 'theme.dart';
+import 'vault_auth.dart';
 
 /// 갤러리에서 사진 여러 장을 골라 찍은 사진과 똑같이 자동 인식·펴기까지 한 뒤 페이지들로 돌려준다.
 /// 카메라 화면을 거치지 않으므로 바로 편집 화면으로 넘어갈 수 있다. 고르지 않았으면 빈 목록.
 Future<List<ScanPage>> pickAndScan(BuildContext context) async {
-  final picked = await ImagePicker().pickMultiImage(requestFullMetadata: false);
+  final picked = await VaultAuth.external(() => ImagePicker().pickMultiImage(requestFullMetadata: false));
   if (picked.isEmpty || !context.mounted) return [];
 
   final done = ValueNotifier<int>(0);

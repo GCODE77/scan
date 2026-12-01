@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'ocr.dart';
 import 'scanner.dart';
 import 'theme.dart';
+import 'vault_auth.dart';
 
 /// 연속 촬영 화면. 셔터를 누를 때마다 뒤에서 페이지를 자동 인식·펴기 한다.
 /// '완료'를 누르면 만들어진 페이지 목록을 돌려준다.
@@ -180,7 +181,7 @@ class _CameraScreenState extends State<CameraScreen> {
 
   /// 갤러리에서 사진 여러 장 불러오기 → 찍은 사진과 똑같이 자동 인식·펴기
   Future<void> _pickFromGallery() async {
-    final picked = await ImagePicker().pickMultiImage(requestFullMetadata: false);
+    final picked = await VaultAuth.external(() => ImagePicker().pickMultiImage(requestFullMetadata: false));
     for (final f in picked) {
       _process(f.path, deleteAfter: false);
     }

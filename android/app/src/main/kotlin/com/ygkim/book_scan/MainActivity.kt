@@ -7,7 +7,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
 import android.provider.DocumentsContract
-import io.flutter.embedding.android.FlutterActivity
+import android.view.WindowManager
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -19,9 +20,12 @@ import java.io.FileOutputStream
  *  - freeSpace(path): 그 경로가 있는 저장소의 남은 바이트
  *  - saveFile(path, name): 저장 창(ACTION_CREATE_DOCUMENT)으로 위치를 고르게 하고 임시 파일을 조금씩 복사
  *  - openFile(destDir): 파일 고르기 창(ACTION_OPEN_DOCUMENT)으로 고른 파일을 destDir/import.zip 으로 조금씩 복사
+ * 비밀폴더용 채널 'bookscan/secure':
+ *  - setSecure(on): 창에 FLAG_SECURE 를 켜고 끈다(켜져 있는 동안 스크린샷·최근 앱 미리보기가 검게 나온다)
  * 결과는 {status: saved|ok|cancel|error, message?, path?, size?}. 파일 전체를 메모리에 올리지 않는다.
  */
-class MainActivity : FlutterActivity() {
+// local_auth(지문·화면 잠금)가 FragmentActivity 를 요구해서 FlutterFragmentActivity 를 쓴다.
+class MainActivity : FlutterFragmentActivity() {
     private var pending: MethodChannel.Result? = null
     private var pendingArg: String? = null
     private val main = Handler(Looper.getMainLooper())
@@ -29,6 +33,19 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         OcrModules(this, flutterEngine.dartExecutor.binaryMessenger).attach()
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bookscan/secure")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "setSecure") {
+                    val on = call.argument<Boolean>("on") ?: false
+                    runOnUiThread {
+                        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        result.success(on)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bookscan/backup")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

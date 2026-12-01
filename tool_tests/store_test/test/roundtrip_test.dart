@@ -43,6 +43,7 @@ void main() {
         expect(h.tags, a.tags);
         expect(h.memo, a.memo);
         expect(h.folder, a.folder);
+        expect(h.locked, a.locked);
         expect(h.ocrTexts, [for (final p in a.pages) p.ocr?.map((l) => l.text).join(' ')]);
         expect(h.pageMemos, [for (final p in a.pages) p.memo]);
       });
@@ -64,10 +65,12 @@ void main() {
     expect(d.tags, isEmpty);
     expect(d.memo, '');
     expect(d.ocrLang, 'ko');
+    expect(d.locked, false);
     final out = jsonDecode(docToJsonString(d)) as Map<String, dynamic>;
     expect(out.containsKey('tags'), false);
     expect(out.containsKey('memo'), false);
     expect(out.containsKey('ocrLang'), false);
+    expect(out.containsKey('locked'), false);
     expect((out['pages'] as List).first.containsKey('memo'), false);
   });
 

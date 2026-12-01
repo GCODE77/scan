@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'ocr.dart';
 import 'theme.dart';
+import 'vault_auth.dart';
 import 'translate_service.dart';
 import 'translate_text.dart';
 
@@ -108,8 +109,8 @@ class _TranslateScreenState extends State<TranslateScreen> {
     // BOM을 붙여야 윈도우 메모장에서도 한글이 깨지지 않는다
     final bytes = Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode(text)]);
     try {
-      final uri = await FilePicker.saveFile(
-          fileName: both ? '번역_원문포함.txt' : '번역.txt', bytes: bytes, mimeType: 'text/plain');
+      final uri = await VaultAuth.external(() => FilePicker.saveFile(
+          fileName: both ? '번역_원문포함.txt' : '번역.txt', bytes: bytes, mimeType: 'text/plain'));
       if (uri != null && mounted) _msg('TXT 저장 완료');
     } catch (_) {
       if (mounted) _msg('저장하지 못했습니다. 다시 시도해 주세요');

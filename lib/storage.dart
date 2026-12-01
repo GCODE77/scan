@@ -31,6 +31,9 @@ class ScanDoc {
   /// 폴더 이름 (null이면 폴더 없음)
   String? folder;
 
+  /// 비밀폴더 문서 (true 일 때만 doc.json 에 적힌다). 보관함 화면은 이 값으로 목록에서 거른다.
+  bool locked = false;
+
   /// 태그와 문서 메모 (목록을 읽을 때 같이 읽는다)
   List<String> tags = [];
   String memo = '';
@@ -105,6 +108,7 @@ class Store {
     final h = docHeaderFromJson(j);
     return ScanDoc(id: h.id, name: h.name, created: h.created, updated: h.updated)
       ..folder = h.folder
+      ..locked = h.locked
       ..pageCount = h.pageCount
       ..tags = List.of(h.tags)
       ..memo = h.memo
@@ -169,6 +173,7 @@ class Store {
     doc.tags = List.of(data.tags);
     doc.memo = data.memo;
     doc.ocrLang = OcrLang.fromCode(data.ocrLang);
+    doc.locked = data.locked;
   }
 
   /// 마지막으로 파일에 쓴 이미지 (바뀐 것만 다시 쓰기 위해)
@@ -267,6 +272,7 @@ class Store {
         tags: doc.tags,
         memo: doc.memo,
         ocrLang: doc.ocrLang.code,
+        locked: doc.locked,
         pages: [
           for (final (i, p) in doc.pages.indexed)
             PageData(
@@ -341,6 +347,15 @@ class Store {
         final data = docFromJson(jsonDecode(await f.readAsString()) as Map<String, dynamic>);
         await _writeJson(f, withFolder(data, folder));
         doc.folder = folder;
+      });
+
+  /// 비밀폴더로 옮기기·꺼내기. 폴더 이동처럼 저장 줄에 서서 doc.json 의 locked 만 고친다(페이지는 읽지 않음).
+  static Future<void> setLocked(ScanDoc doc, bool locked) => _enqueue(doc.id, () async {
+        final f = File('${(await _docsDir()).path}/${doc.id}/$kDocJson');
+        if (!await f.exists()) return;
+        final data = docFromJson(jsonDecode(await f.readAsString()) as Map<String, dynamic>);
+        await _writeJson(f, withLocked(data, locked));
+        doc.locked = locked;
       });
 
   /// 문서 여러 개의 태그를 한꺼번에 바꾼다 (더할 것 [add], 뺄 것 [remove]). 폴더 이동처럼 저장 줄에 서서

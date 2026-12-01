@@ -77,6 +77,8 @@
 
 ## 6. 현재 상태와 다음 할 일
 
+- **v0.40.0 (구현 완료, 빌드·배포 전)**: 계획 11단계 비밀폴더(Q2 `local_auth` 3.0.2 + `local_auth_android` 직접 의존, Q7 포함+암호 필수, Q11 확인만, Q14 숨기기·잠금까지). doc.json `locked`(true일 때만, store_codec.dart 에 먼저 추가), 순수 `vault_calc.dart`(목록·폴더 칩·검색 거르기, 백업 암호 필요 판정), `vault_auth.dart`(인증·한국어 안내·FLAG_SECURE 채널 `bookscan/secure`·`external()`). 화면은 `_all`(전체)과 `_docs`(getter, 거른 목록)를 구분: 목록·칩·태그·검색·선택은 모두 `_docs`에서 시작. MainActivity 는 FlutterFragmentActivity, 매니페스트 USE_BIOMETRIC, **LaunchTheme 부모를 AppCompat 으로 바꿈**(values·values-night, Android 8 이하 크래시 방지, 빌드가 깨지면 이 둘을 원래 `@android:style/Theme.Light.NoTitleBar`·`Theme.Black.NoTitleBar` 로). 백업: 잠긴 문서가 있으면 인증→암호(2회 입력)→AES 암호 ZIP(`writeBackupZip(password:)`), 가져오기는 암호 물음(`BackupPasswordException`). 사진 고르기·저장·공유·인쇄 창은 `VaultAuth.external`로 감싸 배경 이동 잠금에서 제외. 한계: 파일 암호화 없음(thumb.jpg 등은 앱 전용 폴더 격리에 의존), 비밀폴더 안에서는 선택 백업 버튼 없음(보통 화면의 '백업 파일 만들기' 사용), 외부 창을 `external`로 감싸지 않은 곳(카메라 권한창 등)에서는 배경 이동으로 잠김, 실기기 미검증. 시험: store_test 220, backup_test 23(암호 ZIP 포함), output_test 50.
+
 - **v0.39.0 (구현 완료, 빌드·배포 전)**: 계획 10단계 표 → Excel. 저장 형식 'Excel(표)'(`SaveFormat.xlsx`), OCR 안 된 페이지는 빈 시트, 안내 "단순한 표만 잘 됩니다". 괘선 보정 없음(글자 위치만 사용). output_test 50개 통과(table_calc 9, xlsx_writer 7 추가), dart analyze 오류 0. 한계: 병합 셀·괘선 없는 표·많이 기울어진 표·여러 칸을 한 줄로 묶어 읽은 OCR은 틀어짐. 실제 폰 OCR 결과로는 미검증.
 
 - **v0.38.0 (배포 완료)**: 계획 9단계 번역(google_mlkit_translation 0.15.1, 온디바이스, 모델 약 30MB 필요할 때 받기, Q6 변경: 모바일 데이터 허용). 텍스트 추출 시트 '번역', 보관함 ⋮ '번역 언어'(모델 목록·삭제). 묶기는 순수 `translate_text.dart`(store_test 에 15개). **APK 함정**: 번역 AAR 이 x86_64·armeabi-v7a·arm64 .so 를 모두 넣어 103MB가 됐음. `ndk.abiFilters` 는 Flutter 설정에 덮여 무효라 `android/app/build.gradle.kts` 의 `packaging.jniLibs.excludes` 로 arm64 외 제거 → 67.2MB(이전 버전들도 쓰지 않는 다른 CPU용 .so 18.7MB를 싣고 있었음). APK 70,476,822바이트.

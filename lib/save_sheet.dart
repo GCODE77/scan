@@ -26,6 +26,7 @@ import 'xlsx_writer.dart';
 import 'pdf_crypt.dart';
 import 'scanner.dart';
 import 'theme.dart';
+import 'vault_auth.dart';
 
 enum SaveFormat { pdf, jpg, png, txt, docx, xlsx, longImage }
 
@@ -560,7 +561,7 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
     final pdf = o.layout == PageLayout.normal
         ? await _buildPdf(pages, po, maxSide, quality)
         : await _buildLayoutPdf(pages, po, maxSide, quality);
-    await Printing.layoutPdf(name: o.name, onLayout: (_) async => pdf);
+    await VaultAuth.external(() => Printing.layoutPdf(name: o.name, onLayout: (_) async => pdf));
     return null;
   }
 
@@ -653,7 +654,7 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
     for (final (name, bytes, mime) in outs) {
       xs.add(XFile((await File('${dir.path}/$name').writeAsBytes(bytes)).path, mimeType: mime));
     }
-    await SharePlus.instance.share(ShareParams(files: xs));
+    await VaultAuth.external(() => SharePlus.instance.share(ShareParams(files: xs)));
     return null;
   }
 
@@ -663,13 +664,13 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
   final docs = <String>[];
   for (final (name, bytes, mime) in outs) {
     if (mime.startsWith('image/')) {
-      if (photos == 0 && !await Gal.hasAccess(toAlbum: true)) await Gal.requestAccess(toAlbum: true);
+      if (photos == 0 && !await Gal.hasAccess(toAlbum: true)) await VaultAuth.external(() => Gal.requestAccess(toAlbum: true));
       // JPG·PNG를 같이 저장하면 이름이 겹치지 않게 확장자를 이름에 남긴다
       final gname = bothImages ? name.replaceAll('.', '_') : name.substring(0, name.lastIndexOf('.'));
       await Gal.putImageBytes(bytes, album: 'BookScan', name: gname);
       photos++;
     } else {
-      final uri = await FilePicker.saveFile(fileName: name, bytes: bytes, mimeType: mime);
+      final uri = await VaultAuth.external(() => FilePicker.saveFile(fileName: name, bytes: bytes, mimeType: mime));
       if (uri != null) docs.add(name);
     }
   }

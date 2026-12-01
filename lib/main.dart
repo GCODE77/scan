@@ -14,6 +14,8 @@ import 'save_sheet.dart';
 import 'storage.dart';
 import 'theme.dart';
 import 'updater.dart';
+import 'vault_auth.dart';
+import 'vault_calc.dart';
 
 void main() => runApp(const BookScanApp());
 
@@ -39,8 +41,17 @@ class LibraryScreen extends StatefulWidget {
   State<LibraryScreen> createState() => _LibraryScreenState();
 }
 
-class _LibraryScreenState extends State<LibraryScreen> {
-  List<ScanDoc>? _docs;
+class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserver {
+  /// 보관함의 모든 문서 (잠긴 문서 포함). 화면은 이 목록을 직접 쓰지 않고 [_docs] 만 본다.
+  List<ScanDoc>? _all;
+
+  /// 비밀폴더 화면이 열려 있는지
+  bool _vaultOpen = false;
+
+  /// 지금 화면에 올릴 문서: 보통 화면은 잠기지 않은 문서만, 비밀폴더 화면은 잠긴 문서만.
+  /// 목록·폴더 칩·태그·문서 수·검색·선택이 모두 여기서 시작하므로 잠긴 문서는 보통 화면 어디에도 나오지 않는다.
+  List<ScanDoc>? get _docs => _all == null ? null : listedDocs(_all!, (d) => d.locked, vaultOpen: _vaultOpen);
+
   String _query = '';
   bool _searching = false;
 
@@ -196,7 +207,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   List<String> get _folders =>
-      ({for (final d in _docs ?? <ScanDoc>[]) ?d.folder}.toList()..sort());
+      listedFolders(_all ?? <ScanDoc>[], (d) => d.locked, (d) => d.folder, vaultOpen: _vaultOpen);
 
   /// 폴더 고르기 (기존 폴더 / 폴더에서 빼기 / 새 폴더). 취소면 (false, null)
   Future<(bool, String?)> _pickFolder() async {
@@ -284,7 +295,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final messenger = ScaffoldMessenger.of(context);
     messenger.showSnackBar(const SnackBar(content: Text('원본 사진을 줄이는 중…')));
     var saved = 0;
-    for (final d in List.of(_docs ?? <ScanDoc>[])) {
+    for (final d in List.of(_all ?? <ScanDoc>[])) {
       saved += await Store.shrinkOriginals(d);
     }
     messenger
@@ -336,9 +347,82 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
+  // ── 비밀폴더 ──
+
+  /// 보던 폴더·태그·검색·선택은 화면을 바꿀 때 모두 비운다 (잠긴 문서의 이름이 보통 화면에 남지 않게).
+  void _resetView() {
+    _folder = null;
+    _tag = null;
+    _query = '';
+    _searching = false;
+    _selectMode = false;
+    _selected.clear();
+    _recomputeHits();
+  }
+
+  /// 본인 확인(지문·화면 잠금)을 거쳐 비밀폴더 화면을 연다.
+  Future<void> _openVault() async {
+    final (ok, msg) = await VaultAuth.authenticate();
+    if (!mounted) return;
+    if (!ok) {
+      if (msg != null) _vaultAlert(msg);
+      return;
+    }
+    // 화면 캡처·최근 앱 미리보기를 먼저 막고, 막지 못하면 열지 않는다
+    if (!await VaultAuth.setSecure(true)) {
+      if (mounted) _vaultAlert('화면 보호를 켜지 못해 비밀폴더를 열 수 없습니다.');
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _resetView();
+      _vaultOpen = true;
+    });
+  }
+
+  /// 비밀폴더를 닫는다. [keepFlag] 가 true 면 화면 캡처 막기는 앱이 돌아올 때까지 그대로 둔다(배경으로 갈 때).
+  void _closeVault({bool keepFlag = false}) {
+    if (!_vaultOpen) return;
+    // 비밀폴더 문서를 연 화면이 위에 쌓여 있으면 모두 닫는다 (닫히는 문서는 _open 이 저장한다)
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    setState(() {
+      _vaultOpen = false;
+      _resetView();
+    });
+    if (!keepFlag) VaultAuth.setSecure(false);
+  }
+
+  void _vaultAlert(String msg) => showDialog<void>(
+        context: context,
+        builder: (d) => AlertDialog(
+          icon: const Icon(Icons.lock_outline_rounded, size: 32),
+          title: const Text('비밀폴더'),
+          content: Text(msg, style: const TextStyle(height: 1.5)),
+          actions: [FilledButton(onPressed: () => Navigator.pop(d), child: const Text('확인'))],
+        ),
+      );
+
+  /// 배경으로 가면 다시 잠근다. 사진 고르기·저장 창처럼 일부러 앱 밖을 띄운 동안은 제외(VaultAuth.external).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused && _vaultOpen && !VaultAuth.busy && !VaultAuth.inExternal) {
+      _closeVault(keepFlag: true);
+    } else if (state == AppLifecycleState.resumed && !_vaultOpen) {
+      VaultAuth.setSecure(false);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (_vaultOpen) VaultAuth.setSecure(false);
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // 첫 실행이면 저장 전에 문서 사본부터 만든다 (끝난 뒤에 목록을 읽는다)
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await PreUpdateGuard.run(context);
@@ -354,11 +438,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final docs = await Store.list();
     if (mounted) {
       setState(() {
-        _docs = docs;
+        _all = docs;
+        final shown = _docs!;
         // 보고 있던 폴더가 비어서 없어졌으면 '전체'로
-        if (_folder != null && !docs.any((d) => d.folder == _folder)) _folder = null;
+        if (_folder != null && !shown.any((d) => d.folder == _folder)) _folder = null;
         // 태그도 마찬가지
-        if (_tag != null && !docs.any((d) => hasTag(d.tags, _tag!))) _tag = null;
+        if (_tag != null && !shown.any((d) => hasTag(d.tags, _tag!))) _tag = null;
         _recomputeHits();
       });
     }
@@ -407,6 +492,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
               title: Text(doc.tags.isEmpty ? '태그 달기' : '태그 바꾸기 (${doc.tags.map((t) => '#$t').join(' ')})'),
               onTap: () => Navigator.pop(s, 'tags')),
           ListTile(
+              leading: Icon(doc.locked ? Icons.lock_open_rounded : Icons.lock_outline_rounded),
+              title: Text(doc.locked ? '비밀폴더에서 꺼내기' : '비밀폴더로 옮기기'),
+              subtitle: Text(doc.locked ? '다시 보통 목록에 보입니다' : '목록·검색에서 숨기고, 열 때 본인 확인을 합니다',
+                  style: const TextStyle(color: AppColors.muted)),
+              onTap: () => Navigator.pop(s, 'vault')),
+          ListTile(
               leading: const Icon(Icons.edit_outlined),
               title: const Text('이름 바꾸기'),
               onTap: () => Navigator.pop(s, 'rename')),
@@ -422,6 +513,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
       await Store.load(doc);
       if (mounted) await shareDocument(context, doc.pages, doc.name);
       doc.pages = [];
+      return;
+    }
+    if (action == 'vault') {
+      final toVault = !doc.locked;
+      await Store.setLocked(doc, toVault);
+      await _refresh();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(toVault ? '비밀폴더로 옮겼습니다. 보통 목록에서는 보이지 않습니다' : '비밀폴더에서 꺼냈습니다')));
+      }
       return;
     }
     if (action == 'folder') {
@@ -483,7 +584,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ? (_docs ?? <ScanDoc>[]).where((d) => _inView(d) && d.ocrMissing > 0).toList()
         : <ScanDoc>[];
     final unreadPages = unread.fold<int>(0, (s, d) => s + d.ocrMissing);
-    return Scaffold(
+    return PopScope(
+      canPop: !_vaultOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _vaultOpen) _closeVault();
+      },
+      child: Scaffold(
       appBar: _selectMode
           ? AppBar(
               leading: IconButton(icon: const Icon(Icons.close), onPressed: _exitSelect),
@@ -505,6 +611,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ],
             )
           : AppBar(
+        leading: _vaultOpen
+            ? IconButton(tooltip: '잠그고 나가기', icon: const Icon(Icons.lock_rounded), onPressed: _closeVault)
+            : null,
         title: _searching
             ? TextField(
                 autofocus: true,
@@ -515,11 +624,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   _recomputeHits();
                 }),
               )
-            : Row(children: [
-                const AppLogo(size: 30),
-                const SizedBox(width: 10),
-                const Text('북스캔'),
-              ]),
+            : _vaultOpen
+                ? const Text('비밀폴더')
+                : Row(children: [
+                    const AppLogo(size: 30),
+                    const SizedBox(width: 10),
+                    const Text('북스캔'),
+                  ]),
         actions: [
           if (_docs?.isNotEmpty ?? false)
             IconButton(
@@ -539,14 +650,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
           PopupMenuButton<String>(
             onSelected: (v) => switch (v) {
               'storage' => _storage(),
-              'backup' => Backup.create(context, _docs ?? []),
+              'vault' => _openVault(),
+              'lockvault' => _closeVault(),
+              'backup' => Backup.create(context, _all ?? [], vaultUnlocked: _vaultOpen),
               'restore' => Backup.restore(context, _refresh),
               'ocrlang' => Navigator.push(context, MaterialPageRoute(builder: (_) => const OcrLangScreen())),
               'translang' => Navigator.push(context, MaterialPageRoute(builder: (_) => const TranslateModelsScreen())),
               'share' => Updater.shareApp(),
               _ => Updater.showAbout(context, onDocsChanged: _refresh),
             },
-            itemBuilder: (_) => const [
+            itemBuilder: (_) => _vaultOpen
+                ? const [
+                    PopupMenuItem(
+                        value: 'lockvault',
+                        child: ListTile(leading: Icon(Icons.lock_rounded), title: Text('잠그고 나가기'))),
+                  ]
+                : const [
+              PopupMenuItem(
+                  value: 'vault',
+                  child: ListTile(leading: Icon(Icons.lock_outline_rounded), title: Text('비밀폴더'))),
               PopupMenuItem(
                   value: 'storage',
                   child: ListTile(leading: Icon(Icons.sd_storage_rounded), title: Text('저장 공간'))),
@@ -575,7 +697,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       body: docs == null
           ? const Center(child: CircularProgressIndicator())
           : _docs!.isEmpty
-              ? const _Empty()
+              ? (_vaultOpen ? const _VaultEmpty() : const _Empty())
               : Column(children: [
                   if (unreadPages > 0)
                     Padding(
@@ -684,16 +806,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4)),
-                      onPressed: _selected.isEmpty
-                          ? null
-                          : () => Backup.create(context, _docs!.where((d) => _selected.contains(d.id)).toList()),
-                      child: const Text('백업'),
+                  // 비밀폴더 안에서는 백업 창(저장 위치 고르기)을 띄우면 앱이 배경으로 가 잠기므로 보통 화면의 '백업 파일 만들기'로 한다
+                  if (!_vaultOpen) ...[
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4)),
+                        onPressed: _selected.isEmpty
+                            ? null
+                            : () => Backup.create(context, _docs!.where((d) => _selected.contains(d.id)).toList()),
+                        child: const Text('백업'),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
+                    const SizedBox(width: 8),
+                  ],
                   Expanded(
                     flex: 2,
                     child: FilledButton.icon(
@@ -717,17 +842,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
             tooltip: '사진에서 가져오기',
             padding: const EdgeInsets.all(14),
             icon: const Icon(Icons.photo_library_rounded),
-            onPressed: () => _open(Store.newDoc()..folder = _folder, scanFirst: true, gallery: true),
+            onPressed: () => _open(Store.newDoc()
+              ..folder = _folder
+              ..locked = _vaultOpen, scanFirst: true, gallery: true),
           ),
         ),
         const SizedBox(width: 12),
         GradientButton(
           icon: Icons.document_scanner_rounded,
           label: '스캔 시작',
-          onTap: () => _open(Store.newDoc()..folder = _folder, scanFirst: true),
+          onTap: () => _open(Store.newDoc()
+            ..folder = _folder
+            ..locked = _vaultOpen, scanFirst: true),
         ),
       ]),
-    );
+    ));
   }
 }
 
@@ -866,6 +995,25 @@ class _DocCard extends StatelessWidget {
       ]),
     );
   }
+}
+
+class _VaultEmpty extends StatelessWidget {
+  const _VaultEmpty();
+
+  @override
+  Widget build(BuildContext context) => const Center(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(40, 0, 40, 120),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.lock_outline_rounded, size: 56, color: AppColors.muted),
+            SizedBox(height: 16),
+            Text('비밀폴더가 비어 있어요', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            SizedBox(height: 10),
+            Text("문서 카드의 ⋮ 메뉴에서 '비밀폴더로 옮기기'를 고르면 여기에 모입니다.\n여기서 스캔을 시작하면 새 문서도 비밀폴더에 저장됩니다.",
+                textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted, height: 1.6)),
+          ]),
+        ),
+      );
 }
 
 class _Empty extends StatelessWidget {

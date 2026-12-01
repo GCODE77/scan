@@ -23,6 +23,25 @@ class BackupException implements Exception {
   String toString() => message;
 }
 
+/// 백업 암호가 필요하거나 맞지 않을 때. [wrong] 이 false 면 암호를 아직 안 넣은 것.
+class BackupPasswordException extends BackupException {
+  BackupPasswordException({required this.wrong})
+      : super(wrong ? '암호가 맞지 않습니다. 백업을 만들 때 정한 암호를 다시 확인해 주세요.' : '암호가 걸린 백업입니다. 암호가 필요합니다.');
+  final bool wrong;
+}
+
+/// ZIP 항목 내용을 읽는다. 암호 때문에 못 읽으면 [BackupPasswordException].
+List<int> _readEntry(ArchiveFile f, String? password) {
+  try {
+    return f.readBytes() ?? const [];
+  } on ArchiveException catch (e) {
+    if (e.message.toLowerCase().contains('password')) {
+      throw BackupPasswordException(wrong: password != null && password.isNotEmpty);
+    }
+    rethrow;
+  }
+}
+
 /// 백업에 넣을 파일 하나.
 class BackupFile {
   BackupFile(this.zipName, this.path, this.size);
@@ -105,14 +124,16 @@ String backupMarkerJson({required String appVersion, required DateTime created, 
 /// 백업 ZIP 을 만든다. 파일을 하나씩 스트림으로 읽어 쓰므로 전체를 메모리에 올리지 않는다.
 /// 사진·PNG 는 압축하지 않고(STORE) doc.json 만 압축한다.
 /// [onDoc] 은 문서를 시작할 때 (지금까지 시작한 수, 전체 수)로 불린다.
+/// [password] 가 있으면 모든 항목을 AES-256 으로 암호화한다(잠긴 문서가 들어갈 때는 호출하는 쪽이 반드시 준다).
 void writeBackupZip({
   required String zipPath,
   required List<BackupDoc> docs,
   required String appVersion,
   DateTime? created,
   void Function(int index, int total)? onDoc,
+  String? password,
 }) {
-  final enc = ZipFileEncoder();
+  final enc = ZipFileEncoder(password: (password == null || password.isEmpty) ? null : password);
   enc.create(zipPath);
   try {
     final marker = ArchiveFile.string(
@@ -160,13 +181,13 @@ class BackupInfo {
 
 /// ZIP 을 열어 형식 번호와 문서 목록만 읽는다(사진은 읽지 않는다).
 /// 백업 파일이 아니거나 형식 번호가 앱이 아는 것보다 높으면 [BackupException].
-BackupInfo inspectBackup(String zipPath) {
+BackupInfo inspectBackup(String zipPath, {String? password}) {
   InputFileStream? input;
   try {
     input = InputFileStream(zipPath);
     final Archive archive;
     try {
-      archive = ZipDecoder().decodeStream(input);
+      archive = ZipDecoder().decodeStream(input, password: password);
     } catch (_) {
       throw BackupException('백업 파일이 아니거나 손상된 파일입니다.');
     }
@@ -176,7 +197,9 @@ BackupInfo inspectBackup(String zipPath) {
     }
     final Map<String, dynamic> m;
     try {
-      m = jsonDecode(utf8.decode(marker.readBytes() ?? const [])) as Map<String, dynamic>;
+      m = jsonDecode(utf8.decode(_readEntry(marker, password))) as Map<String, dynamic>;
+    } on BackupPasswordException {
+      rethrow;
     } catch (_) {
       throw BackupException('백업 파일의 형식 정보를 읽지 못했습니다.');
     }
@@ -203,7 +226,7 @@ BackupInfo inspectBackup(String zipPath) {
       var name = e.key;
       var pages = 0;
       try {
-        final j = jsonDecode(utf8.decode(e.value.readBytes() ?? const [])) as Map<String, dynamic>;
+        final j = jsonDecode(utf8.decode(_readEntry(e.value, password))) as Map<String, dynamic>;
         if (j['id'] != e.key) {
           ignored++;
           continue; // 폴더 이름과 문서 id 가 다르면 가져오지 않는다
@@ -254,11 +277,12 @@ ImportResult importBackup({
   required DuplicatePolicy policy,
   required String Function() makeId,
   void Function(int index, int total)? onDoc,
+  String? password,
 }) {
   final result = ImportResult();
   final input = InputFileStream(zipPath);
   try {
-    final archive = ZipDecoder().decodeStream(input);
+    final archive = ZipDecoder().decodeStream(input, password: password);
     final byDoc = <String, Map<String, ArchiveFile>>{};
     for (final f in archive) {
       if (!f.isFile || f.name == kBackupMarker) continue;
@@ -298,7 +322,7 @@ ImportResult importBackup({
             out.closeSync();
           }
         }
-        var docJson = utf8.decode(files['doc.json']!.readBytes() ?? const []);
+        var docJson = utf8.decode(_readEntry(files['doc.json']!, password));
         // 깨진 doc.json, 또는 폴더 이름과 문서 id 가 다른 doc.json 이면 여기서 실패한다
         if ((jsonDecode(docJson) as Map<String, dynamic>)['id'] != id) throw BackupException('id 불일치');
         if (dup) docJson = rewriteDocJson(docJson, target);

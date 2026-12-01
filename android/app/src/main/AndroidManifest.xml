@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 비밀폴더: 지문·얼굴·화면 잠금 확인 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- 앱 안에서 새 버전 설치 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application

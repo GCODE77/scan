@@ -393,6 +393,59 @@ void main() {
     });
   });
 
+  group('암호 백업(비밀폴더 문서가 들어갈 때)', () {
+    String lockedJson(String id) => jsonEncode({'id': id, 'name': '비밀 $id', 'locked': true, 'pages': [{'id': 'p0'}]});
+
+    test('암호 ZIP 은 암호 없이는 열 수 없고, 바른 암호로는 왕복이 같다', () {
+      makeDoc(docs, 'sec1', {'doc.json': utf8.encode(lockedJson('sec1')), 'page_p0.jpg': rnd(40000, 31), 'src_a.jpg': rnd(9000, 32)});
+      makeDoc(docs, 'pub1', {'page_q.jpg': rnd(500, 33)});
+      final zip = '$t/enc.zip';
+      writeBackupZip(zipPath: zip, docs: planBackup(docs, ['sec1', 'pub1']), appVersion: 'v', password: 'pw!1234');
+      // 암호 없이: 암호가 필요하다는 오류(손상 오류가 아님)
+      expect(() => inspectBackup(zip), throwsA(isA<BackupPasswordException>().having((e) => e.wrong, 'wrong', false)));
+      // 틀린 암호
+      expect(() => inspectBackup(zip, password: 'nope'), throwsA(isA<BackupPasswordException>().having((e) => e.wrong, 'wrong', true)));
+      // 바른 암호
+      final info = inspectBackup(zip, password: 'pw!1234');
+      expect(info.docs.map((d) => d.id).toList(), ['pub1', 'sec1']);
+      final dest = '$t/dest';
+      Directory(dest).createSync();
+      final r = importBackup(
+          zipPath: zip, docsRoot: dest, existingIds: {}, policy: DuplicatePolicy.skip, makeId: () => 'x', password: 'pw!1234');
+      expect(r.imported, 2);
+      expect(r.failed, isEmpty);
+      expectSameTree(treeOf(docs), treeOf(dest));
+      expect((jsonDecode(File('$dest/sec1/doc.json').readAsStringSync()) as Map)['locked'], true);
+    });
+
+    test('잠긴 문서가 복사본으로 들어와도 locked 는 유지된다', () {
+      makeDoc(docs, 'sec1', {'doc.json': utf8.encode(lockedJson('sec1')), 'page_p0.jpg': rnd(100, 34)});
+      final zip = '$t/enc2.zip';
+      writeBackupZip(zipPath: zip, docs: planBackup(docs, ['sec1']), appVersion: 'v', password: 'abcd');
+      final r = importBackup(
+          zipPath: zip, docsRoot: docs, existingIds: {'sec1'}, policy: DuplicatePolicy.copy, makeId: () => 'sec2', password: 'abcd');
+      expect(r.copied, 1);
+      expect((jsonDecode(File('$docs/sec2/doc.json').readAsStringSync()) as Map)['locked'], true);
+    });
+
+    test('암호 없이 만든 ZIP 에 암호를 줘도 열린다, 빈 암호는 암호 없음과 같다', () {
+      makeDoc(docs, 'd1', {'page_p0.jpg': rnd(100, 35)});
+      final zip = '$t/plain.zip';
+      writeBackupZip(zipPath: zip, docs: planBackup(docs, ['d1']), appVersion: 'v', password: '');
+      expect(inspectBackup(zip).docs.length, 1);
+      expect(inspectBackup(zip, password: 'zzz').docs.length, 1);
+    });
+
+    test('암호 ZIP 파일 안의 내용이 평문으로 보이지 않는다', () {
+      makeDoc(docs, 'sec1', {'doc.json': utf8.encode(lockedJson('sec1')), 'page_p0.jpg': utf8.encode('SECRET_PAGE_MARKER' * 50)});
+      final zip = '$t/enc3.zip';
+      writeBackupZip(zipPath: zip, docs: planBackup(docs, ['sec1']), appVersion: 'v', password: 'abcd');
+      final raw = latin1.decode(File(zip).readAsBytesSync());
+      expect(raw.contains('SECRET_PAGE_MARKER'), false);
+      expect(raw.contains('"locked"'), false);
+    });
+  });
+
   group('Python zipfile 대조', () {
     test('만든 ZIP 의 목록·크기·CRC 가 원본과 같다', () async {
       makeDoc(docs, 'd1', {'src_a.jpg': rnd(70000, 21), 'page_p0.jpg': rnd(5000, 22), 'mask_p0.png': rnd(80, 23)});
