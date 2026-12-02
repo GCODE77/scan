@@ -101,3 +101,30 @@ PrintSettings toPrintSettings({
   String? password, // 받아도 쓰지 않는다
 }) =>
     PrintSettings(a4: a4, pageNumbers: pageNumbers, watermark: watermark, searchable: searchable);
+
+/// 파일 이름으로 쓸 수 없는 글자(\ / : * ? " < > | 와 제어 문자)를 '-' 로, 공백을 '_' 로 바꾸고
+/// 앞뒤의 점·공백을 걷어 낸다. 비면 [fallback]. 너무 길면 100자로 자른다.
+String safeFileName(String raw, {String fallback = '문서'}) {
+  var s = raw.replaceAll(RegExp(r'\s+'), '_').replaceAll(RegExp(r'[\x5c/:*?"<>|\x00-\x1f]'), '-');
+  s = s.replaceAll(RegExp(r'^[.\s_]+|[.\s]+$'), '');
+  if (s.length > 100) s = s.substring(0, 100);
+  return s.isEmpty ? fallback : s;
+}
+
+/// 저장·공유 중 난 예외를 사람이 읽는 한국어 안내로 바꾼다 (원문은 화면에 내지 않는다).
+String friendlyIoMessage(Object e, {String action = '저장'}) {
+  final t = '${e.runtimeType} $e'.toLowerCase();
+  if (t.contains('no space') || t.contains('enospc') || t.contains('space left')) {
+    return '저장 공간이 부족해서 $action하지 못했어요. 공간을 비우고 다시 시도해 주세요.';
+  }
+  if (t.contains('permission') || t.contains('denied') || t.contains('access')) {
+    return '권한이 없어서 $action하지 못했어요. 설정에서 사진·파일 권한을 확인해 주세요.';
+  }
+  if (t.contains('outofmemory') || t.contains('out of memory')) {
+    return '메모리가 부족해서 $action하지 못했어요. 페이지 수나 화질을 줄여 보세요.';
+  }
+  if (t.contains('filesystem') || t.contains('path') || t.contains('invalid')) {
+    return '파일을 만들지 못했어요. 파일 이름에 특이한 글자가 있는지 확인해 주세요.';
+  }
+  return '$action하지 못했어요. 다시 시도해 주세요.';
+}

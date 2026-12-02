@@ -223,6 +223,105 @@ bool _isAddress(String s) {
   return false;
 }
 
+// ───────────────────────── 줄 다듬기 (실제 OCR 모양) ─────────────────────────
+
+/// 다듬은 줄 하나와 그것이 나온 입력 줄 번호.
+class PreparedLine {
+  PreparedLine(this.index, this.line);
+
+  final int index;
+  final CardLine line;
+}
+
+/// 번호처럼 보이는 구간 안의 O·o → 0, I·l → 1 (OCR 혼동). 진짜 숫자가 6개 이상인 구간만.
+String fixDigitLookalikes(String s) {
+  return s.replaceAllMapped(RegExp(r'(?<![A-Za-z])[0-9OoIl+()\-. ]{8,}(?![A-Za-z])'), (m) {
+    final t = m[0]!;
+    if (RegExp(r'\d').allMatches(t).length < 6) return t;
+    return t.replaceAll(RegExp('[Oo]'), '0').replaceAll(RegExp('[Il]'), '1');
+  });
+}
+
+final _allLabels = {..._faxLabels, ..._mobileLabels, ..._telLabels, ..._emailLabels, ..._webLabels, ..._addrLabels};
+
+/// 꼬리표만 있는 줄('Tel', '휴대폰:')인가. 화면에서 '배정 안 됨'에 넣지 않는 데도 쓴다.
+bool isCardLabelOnly(String text) => _labelOnly(text);
+
+bool _labelOnly(String text) {
+  final m = RegExp(r'^\s*([A-Za-z][A-Za-z.\-]*|[가-힣]+)\s*[.:)\]\-]*\s*$').firstMatch(text);
+  if (m == null) return false;
+  return _allLabels.contains(m.group(1)!.toLowerCase().replaceAll('.', ''));
+}
+
+bool _crossesPhone(String a, String b) {
+  final sep = (a.trimRight().endsWith('-') || b.trimLeft().startsWith('-')) ? '' : ' ';
+  final at = a.trimRight();
+  final j = '$at$sep${b.trimLeft()}';
+  // a 끝이 이미 완성된 번호면 잇지 않는다
+  if (_phoneRe.allMatches(at).any((m) => m.end == at.length)) return false;
+  return _phoneRe.allMatches(j).any((m) => m.start < at.length && m.end > at.length + sep.length);
+}
+
+bool _splitEmail(String a, String b) {
+  final at = a.trimRight(), bt = b.trimLeft();
+  if (bt.startsWith('@')) return RegExp(r'[A-Za-z0-9._%+\-]$').hasMatch(at);
+  if (!RegExp(r'^[A-Za-z0-9\-]').hasMatch(bt) || !bt.contains('.') || bt.contains('@') || bt.toLowerCase().startsWith('www')) return false;
+  // a 가 '아이디@' 또는 '아이디@도메인' 처럼 끝이 덜 된 메일
+  return RegExp(r'[A-Za-z0-9._%+\-]+@(?:[A-Za-z0-9\-]+\.?)*$').hasMatch(at) && !RegExp('$_emailSrc\$').hasMatch(at);
+}
+
+/// ML Kit 줄을 분류 전에 다듬는다.
+///  1. 블록(여러 줄을 한 상자로 합친 것)은 '\n' 으로 줄마다 나누고 상자를 위아래로 나눈다.
+///  2. O/0, l/1 혼동을 번호 구간에서만 고친다.
+///  3. 읽는 순서(위→아래, 같은 행은 왼쪽부터)로 정렬.
+///  4. 꼬리표만 있는 줄('Tel', '휴대폰')은 다음 줄과 잇는다.
+///  5. 두 줄로 쪼개진 번호('010-1234-' / '5678')와 메일('아이디@' / '도메인.co.kr')을 잇는다.
+List<PreparedLine> prepareCardLines(List<CardLine> lines) {
+  final out = <PreparedLine>[];
+  for (var i = 0; i < lines.length; i++) {
+    final l = lines[i];
+    final parts = l.text.split(RegExp(r'\r?\n')).where((e) => e.trim().isNotEmpty).toList();
+    if (parts.isEmpty) continue;
+    final h = (l.bottom - l.top) / parts.length;
+    for (var k = 0; k < parts.length; k++) {
+      out.add(PreparedLine(i, CardLine(fixDigitLookalikes(parts[k]), l.left, l.top + h * k, l.right, l.top + h * (k + 1))));
+    }
+  }
+  out.sort((a, b) {
+    final la = a.line, lb = b.line;
+    final tol = math.min(la.height, lb.height) * .5;
+    if ((la.cy - lb.cy).abs() > tol) return la.cy.compareTo(lb.cy);
+    return la.left.compareTo(lb.left);
+  });
+  final merged = <PreparedLine>[];
+  var i = 0;
+  while (i < out.length) {
+    var cur = out[i];
+    while (i + 1 < out.length) {
+      final nx = out[i + 1];
+      final a = cur.line.text, b = nx.line.text;
+      String? joined;
+      if (_labelOnly(a) && !_labelOnly(b)) {
+        joined = '${a.trim()} ${b.trim()}';
+      } else if (_crossesPhone(a, b)) {
+        final sep = (a.trimRight().endsWith('-') || b.trimLeft().startsWith('-')) ? '' : ' ';
+        joined = '${a.trimRight()}$sep${b.trimLeft()}';
+      } else if (_splitEmail(a, b)) {
+        joined = '${a.trimRight()}${b.trimLeft()}';
+      }
+      if (joined == null) break;
+      // 값이 있는 쪽(뒤 줄) 상자를 쓰되 글자 크기는 둘 중 작은 쪽을 따른다
+      final keep = _labelOnly(a) ? nx : cur;
+      final bl = keep.line;
+      cur = PreparedLine(keep.index, CardLine(joined, bl.left, bl.top, bl.right, bl.bottom));
+      i++;
+    }
+    merged.add(cur);
+    i++;
+  }
+  return merged;
+}
+
 // ───────────────────────── 분류 ─────────────────────────
 
 class _Seg {
@@ -281,6 +380,11 @@ class _Parser {
   List<_Seg> _splitLine(int idx, String text) {
     var s = _fullToHalf(text).trim();
     s = s.replaceAllMapped(RegExp(r'(\S)\s*@\s*(\S)'), (m) => '${m[1]}@${m[2]}');
+    // 메일 도메인의 점 앞뒤 공백 (OCR): 'mirae . co . kr'
+    s = s.replaceAllMapped(RegExp(r'@[A-Za-z0-9\-]+(?:\s*\.\s*[A-Za-z0-9\-]+)+'), (m) => m[0]!.replaceAll(RegExp(r'\s'), ''));
+    // 'Email.kang@..', 'E-mail:kang@..' 처럼 꼬리표가 메일에 붙은 것을 떼어 놓는다
+    s = s.replaceAllMapped(
+        RegExp(r'(?<![A-Za-z])(?:e-?mail|mail|메일|이메일)\s*[:.]\s*(?=[A-Za-z0-9._%+\-]+@)', caseSensitive: false), (m) => 'E-mail ');
     final out = <_Seg>[];
     final matches = _anchorRe.allMatches(s).toList();
     var cursor = 0;
@@ -436,24 +540,17 @@ class _Parser {
 
   List<CardItem> run() {
     if (_lines.isEmpty) return [];
-    // 읽는 순서
-    final order = List<int>.generate(_lines.length, (i) => i)
-      ..sort((a, b) {
-        final la = _lines[a], lb = _lines[b];
-        final tol = math.min(la.height, lb.height) * .5;
-        if ((la.cy - lb.cy).abs() > tol) return la.cy.compareTo(lb.cy);
-        return la.left.compareTo(lb.left);
-      });
+    final prepared = prepareCardLines(_lines);
 
     var ord = 0;
     final all = <_Seg>[];
-    for (final li in order) {
-      final base = _splitLine(li, _lines[li].text);
+    for (final pl in prepared) {
+      final base = _splitLine(pl.index, pl.line.text);
       for (final b in base) {
         final parts = b.kind == 'text' ? _classifyText(b) : [b];
         for (final p in parts) {
           p.order = ord++;
-          p.size = _lines[li].size;
+          p.size = pl.line.size;
           all.add(p);
         }
       }
@@ -560,4 +657,84 @@ class _Parser {
     }
     // 이름 옆 영문 이름은 이름 칸에 두지 않는다 (위에서 이미 하나만 이름)
   }
+}
+
+// ───────────────────────── vCard ─────────────────────────
+
+String _vEsc(String s) => s
+    .replaceAll(r'\', r'\\')
+    .replaceAll(RegExp(r'\r?\n'), r'\n')
+    .replaceAll(',', r'\,')
+    .replaceAll(';', r'\;');
+
+/// 연락처 한 건을 vCard 3.0 글자(UTF-8, 줄 끝 CRLF)로. 카톡·문자·메일로 보내 받는 쪽 연락처 앱이 읽는다.
+/// 빈 칸은 넣지 않는다. 이름이 없으면 회사, 그것도 없으면 첫 번호를 표시 이름으로 쓴다.
+String buildVCard({
+  String name = '',
+  String company = '',
+  String dept = '',
+  String title = '',
+  List<String> mobiles = const [],
+  List<String> phones = const [],
+  List<String> faxes = const [],
+  List<String> emails = const [],
+  String address = '',
+  List<String> webs = const [],
+}) {
+  List<String> clean(List<String> l) => [for (final e in l) if (e.trim().isNotEmpty) e.trim()];
+  final n = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+  final fn = n.isNotEmpty
+      ? n
+      : company.trim().isNotEmpty
+          ? company.trim()
+          : [...clean(mobiles), ...clean(phones), ...clean(emails)].firstOrNull ?? '이름 없음';
+  final b = <String>['BEGIN:VCARD', 'VERSION:3.0', 'FN:${_vEsc(fn)}'];
+  // N: 성;이름;;; 한국 이름은 성(한 글자, 두 글자 성)과 이름으로, 그 밖은 마지막 단어를 성으로
+  if (n.isNotEmpty) {
+    String family = '', given = n;
+    if (RegExp(r'^[가-힣]{2,5}$').hasMatch(n)) {
+      final two = n.length >= 3 && _surname2.contains(n.substring(0, 2));
+      family = n.substring(0, two ? 2 : 1);
+      given = n.substring(two ? 2 : 1);
+    } else if (n.contains(' ')) {
+      final i = n.lastIndexOf(' ');
+      family = n.substring(i + 1);
+      given = n.substring(0, i);
+    }
+    b.add('N:${_vEsc(family)};${_vEsc(given)};;;');
+  } else {
+    b.add('N:;${_vEsc(fn)};;;');
+  }
+  if (company.trim().isNotEmpty || dept.trim().isNotEmpty) {
+    b.add('ORG:${_vEsc(company.trim())}${dept.trim().isNotEmpty ? ';${_vEsc(dept.trim())}' : ''}');
+  }
+  if (title.trim().isNotEmpty) b.add('TITLE:${_vEsc(title.trim())}');
+  for (final p in clean(mobiles)) {
+    b.add('TEL;TYPE=CELL:${_vEsc(p)}');
+  }
+  for (final p in clean(phones)) {
+    b.add('TEL;TYPE=WORK,VOICE:${_vEsc(p)}');
+  }
+  for (final p in clean(faxes)) {
+    b.add('TEL;TYPE=WORK,FAX:${_vEsc(p)}');
+  }
+  for (final e in clean(emails)) {
+    b.add('EMAIL;TYPE=INTERNET,WORK:${_vEsc(e)}');
+  }
+  if (address.trim().isNotEmpty) {
+    b.add('ADR;TYPE=WORK:;;${_vEsc(address.trim().replaceAll(RegExp(r'\s*\n\s*'), ' '))};;;;');
+  }
+  for (final w in clean(webs)) {
+    b.add('URL:${_vEsc(w)}');
+  }
+  b.add('END:VCARD');
+  return '${b.join('\r\n')}\r\n';
+}
+
+/// 공유할 .vcf 파일 이름 (파일 이름에 못 쓰는 글자는 뺀다).
+String vCardFileName(String name, String company) {
+  var base = (name.trim().isNotEmpty ? name : company).trim().replaceAll(RegExp(r'[\\/:*?"<>|\r\n]'), '').replaceAll(RegExp(r'\s+'), ' ');
+  if (base.isEmpty) base = '명함';
+  if (base.length > 40) base = base.substring(0, 40);
+  return '$base.vcf';
 }

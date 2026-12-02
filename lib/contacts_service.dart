@@ -3,17 +3,26 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+
+import 'card_parse.dart';
 
 import 'vault_auth.dart';
 
 /// 연락처를 저장할 수 있는 계정 하나. [name]·[type]이 null 이면 기기에만 저장.
 class ContactAccount {
-  ContactAccount(this.key, this.name, this.type, this.label);
+  ContactAccount(this.key, this.name, this.type, this.label, {this.local = false});
+
+  /// 계정 목록을 못 읽었을 때도 늘 쓸 수 있는 '기기에만 저장'
+  static final deviceOnly = ContactAccount('|', null, null, '휴대폰 (기기에만 저장)', local: true);
 
   final String key;
   final String? name;
   final String? type;
   final String label;
+
+  /// 기기(휴대폰) 자체 저장소
+  final bool local;
 
   Map<String, Object?> toMap() => {'name': name, 'type': type};
 }
@@ -57,11 +66,17 @@ class ContactCard {
 enum SaveStatus { ok, partial, denied, permanentlyDenied, error }
 
 class SaveOutcome {
-  SaveOutcome(this.status, {this.saved = const [], this.failed = const []});
+  SaveOutcome(this.status, {this.saved = const [], this.failed = const [], this.errors = const [], this.photoDropped = false});
 
   final SaveStatus status;
   final List<String> saved; // 계정 key
   final List<String> failed;
+
+  /// 실패 까닭(개발용 원문, 화면에는 '자세히'로만)
+  final List<String> errors;
+
+  /// 사진 때문에 실패해서 사진 없이 저장한 계정이 있음
+  final bool photoDropped;
 }
 
 /// 마지막으로 체크한 계정과 사진 체크를 기억한다.
@@ -116,18 +131,21 @@ class Contacts {
     }
   }
 
-  /// 계정 목록. 권한이 없거나 읽지 못하면 null.
+  /// 계정 목록. 권한이 없으면 null. 권한은 있는데 목록을 못 읽으면 '기기에만 저장' 하나.
   static Future<List<ContactAccount>?> listAccounts() async {
     try {
       final r = await _ch.invokeMethod<Map>('listAccounts');
-      if (r == null || r['status'] != 'ok') return null;
-      return [
-        for (final a in (r['accounts'] as List))
-          ContactAccount(
-              (a as Map)['key'] as String, a['name'] as String?, a['type'] as String?, (a['label'] as String?) ?? '연락처 계정'),
+      if (r == null || r['status'] == 'denied') return null;
+      if (r['status'] != 'ok') return [ContactAccount.deviceOnly];
+      final list = [
+        for (final a in (r['accounts'] as List? ?? const []))
+          ContactAccount((a as Map)['key'] as String, a['name'] as String?, a['type'] as String?,
+              (a['label'] as String?) ?? '연락처 계정',
+              local: a['local'] == true),
       ];
+      return list.isEmpty ? [ContactAccount.deviceOnly] : list;
     } catch (_) {
-      return null;
+      return await hasPermission() ? [ContactAccount.deviceOnly] : null;
     }
   }
 
@@ -149,9 +167,11 @@ class Contacts {
         },
         saved: ls(r?['saved']),
         failed: ls(r?['failed']),
+        errors: ls(r?['errors']),
+        photoDropped: r?['photoDropped'] == true,
       );
-    } catch (_) {
-      return SaveOutcome(SaveStatus.error);
+    } catch (e) {
+      return SaveOutcome(SaveStatus.error, errors: ['$e']);
     }
   }
 
@@ -164,6 +184,34 @@ class Contacts {
         await Future<void>.delayed(const Duration(seconds: 3));
         return r?['status'] == 'ok';
       });
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 명함을 vCard(.vcf) 파일로 만들어 공유 시트로 보낸다(카톡·문자·메일). 공유 창을 띄웠으면 true.
+  static Future<bool> shareVCard(ContactCard card) async {
+    try {
+      final vcf = buildVCard(
+        name: card.name,
+        company: card.company,
+        dept: card.dept,
+        title: card.title,
+        mobiles: card.mobiles,
+        phones: card.phones,
+        faxes: card.faxes,
+        emails: card.emails,
+        address: card.address,
+        webs: card.webs,
+      );
+      final dir = Directory('${(await getTemporaryDirectory()).path}/vcard');
+      if (await dir.exists()) await dir.delete(recursive: true);
+      await dir.create(recursive: true);
+      final name = vCardFileName(card.name, card.company);
+      final f = await File('${dir.path}/$name').writeAsString(vcf, encoding: utf8);
+      await VaultAuth.external(
+          () => SharePlus.instance.share(ShareParams(files: [XFile(f.path, mimeType: 'text/x-vcard', name: name)])));
+      return true;
     } catch (_) {
       return false;
     }

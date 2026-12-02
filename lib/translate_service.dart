@@ -20,27 +20,11 @@ class TLang {
   bool get noSpace => lang == TranslateLanguage.japanese || lang == TranslateLanguage.chinese;
 }
 
-const kTranslateLangs = [
-  TLang(TranslateLanguage.korean, '한국어'),
-  TLang(TranslateLanguage.english, '영어'),
-  TLang(TranslateLanguage.japanese, '일본어'),
-  TLang(TranslateLanguage.chinese, '중국어'),
-  TLang(TranslateLanguage.spanish, '스페인어'),
-  TLang(TranslateLanguage.french, '프랑스어'),
-  TLang(TranslateLanguage.german, '독일어'),
-  TLang(TranslateLanguage.italian, '이탈리아어'),
-  TLang(TranslateLanguage.portuguese, '포르투갈어'),
-  TLang(TranslateLanguage.russian, '러시아어'),
-  TLang(TranslateLanguage.vietnamese, '베트남어'),
-  TLang(TranslateLanguage.thai, '태국어'),
-  TLang(TranslateLanguage.indonesian, '인도네시아어'),
-  TLang(TranslateLanguage.hindi, '힌디어'),
-  TLang(TranslateLanguage.arabic, '아랍어'),
-  TLang(TranslateLanguage.turkish, '튀르키예어'),
-  TLang(TranslateLanguage.dutch, '네덜란드어'),
-  TLang(TranslateLanguage.polish, '폴란드어'),
-  TLang(TranslateLanguage.ukrainian, '우크라이나어'),
-];
+/// ML Kit 번역이 지원하는 모든 언어. 자주 쓰는 언어가 위, 나머지는 한국어 이름 가나다순.
+final List<TLang> kTranslateLangs = () {
+  final byName = {for (final l in TranslateLanguage.values) l.name: l};
+  return [for (final n in sortLangNames(byName.keys)) TLang(byName[n]!, langLabel(n))];
+}();
 
 TLang tlangByCode(String code, [TLang? orElse]) =>
     kTranslateLangs.firstWhere((l) => l.code == code, orElse: () => orElse ?? kTranslateLangs.first);
@@ -85,11 +69,18 @@ class TranslateService {
   }
 
   /// 모바일 데이터로도 받는다 (Wi-Fi 전용으로 막지 않음). 성공하면 true.
-  static Future<bool> download(TLang l) async {
+  static Future<bool> download(TLang l) async => await downloadEx(l) == null;
+
+  /// 받기. 성공하면 null, 실패하면 실패 종류(안내 글은 [transFailMessage]).
+  static Future<TransFail?> downloadEx(TLang l) async {
     try {
-      return await _mgr.downloadModel(l.code, isWifiRequired: false);
-    } catch (_) {
-      return false;
+      final ok = await _mgr.downloadModel(l.code, isWifiRequired: false);
+      if (ok) return null;
+      // false 로 끝나면 실제로 받아졌는지 한 번 더 본다
+      if (await isDownloaded(l)) return null;
+      return TransFail.network;
+    } catch (e) {
+      return classifyTransError(e);
     }
   }
 

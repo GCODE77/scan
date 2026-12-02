@@ -4,6 +4,7 @@ import 'package:output_test/output_calc.dart';
 import 'package:test/test.dart';
 
 void main() {
+  fileNameTests();
   group('워터마크 위치·크기', () {
     test('글자 크기는 페이지 너비의 12%이고 가운데에 놓인다', () {
       final s = watermarkStamp(pageW: 3000, pageH: 2000, pngW: 1000, pngH: 700, refFont: 240)!;
@@ -111,6 +112,31 @@ void main() {
       expect(p.watermark, isNull);
       expect(p.a4, isFalse);
       expect(p.searchable, isTrue);
+    });
+  });
+}
+
+void fileNameTests() {
+  group('safeFileName', () {
+    test('금지 문자와 공백', () {
+      expect(safeFileName('회의/1차: "초안"?'), '회의-1차-_-초안--');
+      expect(safeFileName('a b'), 'a_b');
+      expect(safeFileName(r'a\b|c<d>e*f'), 'a-b-c-d-e-f');
+    });
+    test('빈 이름과 점', () {
+      expect(safeFileName(''), '문서');
+      expect(safeFileName('  ..  '), '문서');
+      expect(safeFileName('x.'), 'x');
+      expect(safeFileName('\n\t'), '문서');
+    });
+    test('길이 제한', () => expect(safeFileName('가' * 300).length, 100));
+    test('보통 이름은 그대로', () => expect(safeFileName('스캔 2026-12-02'), '스캔_2026-12-02'));
+  });
+  group('friendlyIoMessage', () {
+    test('종류별 한국어, 영어 원문 없음', () {
+      expect(friendlyIoMessage(Exception('No space left on device')), contains('공간'));
+      expect(friendlyIoMessage(Exception('Permission denied')), contains('권한'));
+      expect(friendlyIoMessage(StateError('xyz'), action: '공유'), '공유하지 못했어요. 다시 시도해 주세요.');
     });
   });
 }

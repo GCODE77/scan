@@ -13,14 +13,20 @@ import 'camera_screen.dart';
 import 'card_parse.dart';
 import 'card_screen.dart';
 import 'crop_screen.dart';
+import 'edit_calc.dart';
+import 'erase_ops.dart';
+import 'erase_screen.dart';
 import 'gallery_import.dart';
 import 'ocr.dart';
 import 'rect_crop_screen.dart';
+import 'rotate_screen.dart';
 import 'scanner.dart';
 import 'signature.dart';
 import 'theme.dart';
 import 'translate_screen.dart';
 import 'translate_text.dart';
+import 'watermark_render.dart';
+import 'watermark_screen.dart';
 
 /// 촬영 후 편집 화면: 필터 고르기, 회전, 자르기, 다시 찍기, 텍스트 추출.
 /// [pages] 목록을 직접 고친다.
@@ -43,6 +49,16 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _busy = false;
   bool _compare = false;
 
+  // ── 비교: 처음 찍은/가져온 원본 ──
+  // 원본은 촬영 사진(det)을 처음 인식한 윤곽(det.shape)으로 펴고 회전만 지금 페이지에 맞춘 것이다.
+  // 필터·자르기·지우개·워터마크·주석 등 그 뒤 수정은 하나도 들어가지 않는다.
+  // (모자이크는 원본에서도 지우므로, 모자이크 뒤에는 모자이크 직전 모습이 원본이다.)
+  Uint8List? _orig;
+  ScanPage? _origPage;
+  Detection? _origDet;
+  int _origTurns = -1, _origPart = -1;
+  bool _origBusy = false;
+
   /// 지금 페이지가 확대돼 있는지 (확대 중에는 옆으로 밀어도 페이지가 넘어가지 않게)
   bool _zoomed = false;
 
@@ -51,6 +67,64 @@ class _EditorScreenState extends State<EditorScreen> {
 
   List<ScanPage> get _pages => widget.pages;
   ScanPage get _page => _pages[_index];
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureOrig();
+  }
+
+  bool get _origReady {
+    if (_pages.isEmpty) return false;
+    final p = _page;
+    return _orig != null &&
+        identical(_origPage, p) &&
+        identical(_origDet, p.det) &&
+        _origTurns == normalizeQuarter(p.quarterTurns) &&
+        _origPart == p.part;
+  }
+
+  /// 지금 페이지의 원본 비교 그림을 뒤에서 준비해 둔다 (누를 때 바로 보이게).
+  void _ensureOrig() {
+    if (_origBusy || !mounted || _pages.isEmpty) return;
+    final p = _page;
+    final det = p.det, turns = normalizeQuarter(p.quarterTurns), part = p.part;
+    if (identical(_origPage, p) && identical(_origDet, det) && _origTurns == turns && _origPart == part) return;
+    _origBusy = true;
+    () async {
+      Uint8List? out;
+      try {
+        final parts = await compute(warpFlat, (det.jpg, det.shape));
+        final flat = parts[part.clamp(0, parts.length - 1)];
+        out = await compute(renderPage, (flat, ScanMode.original, turns, 2000, 1.0));
+      } catch (e) {
+        debugPrint('원본 비교 그림 실패: $e');
+      }
+      _origBusy = false;
+      if (!mounted) return;
+      setState(() {
+        _orig = out; // 실패하면 null (같은 조건으로 다시 시도하지 않는다)
+        _origPage = p;
+        _origDet = det;
+        _origTurns = turns;
+        _origPart = part;
+      });
+      _ensureOrig(); // 그동안 페이지나 회전이 바뀌었으면 다시
+    }();
+  }
+
+  void _compareDown() {
+    if (!_origReady) {
+      _ensureOrig();
+      _toast(_origBusy ? '원본을 불러오는 중이에요. 잠시 뒤 다시 눌러 보세요' : '원본을 불러오지 못했어요');
+      return;
+    }
+    setState(() => _compare = true);
+  }
+
+  void _compareUp() {
+    if (_compare) setState(() => _compare = false);
+  }
 
   // ── 되돌리기 ──
   /// 바꾸기 직전 상태들 (최근 20개)
@@ -70,6 +144,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _index = snap.index.clamp(0, _pages.length - 1);
     });
     _pager.jumpToPage(_index);
+    _ensureOrig();
   }
 
   Future<void> _work(Future<void> Function() job) async {
@@ -78,6 +153,7 @@ class _EditorScreenState extends State<EditorScreen> {
       await job();
     } finally {
       if (mounted) setState(() => _busy = false);
+      _ensureOrig();
     }
   }
 
@@ -101,17 +177,174 @@ class _EditorScreenState extends State<EditorScreen> {
   void _rotate(int dir) => _work(() async {
         _push();
         HapticFeedback.selectionClick();
-        _page.quarterTurns += dir;
-        // 얹은 서명도 페이지와 함께 돈다
-        for (final st in _page.stamps) {
-          final r = st.rect;
-          st.rect = dir > 0
-              ? Rect.fromLTWH(1 - r.bottom, r.left, r.height, r.width)
-              : Rect.fromLTWH(r.top, 1 - r.right, r.height, r.width);
-          st.turns += dir;
-        }
+        _turn(_page, dir);
         await _page.render();
       });
+
+  /// 페이지를 90도 돌린다(그림은 다시 입히지 않는다). 얹은 서명·워터마크도 페이지와 함께 돈다.
+  void _turn(ScanPage p, int dir) {
+    p.quarterTurns += dir;
+    for (final st in p.stamps) {
+      final r = st.rect;
+      st.rect = dir > 0
+          ? Rect.fromLTWH(1 - r.bottom, r.left, r.height, r.width)
+          : Rect.fromLTWH(r.top, 1 - r.right, r.height, r.width);
+      st.turns += dir;
+    }
+  }
+
+  /// 수동 회전: 격자 미리보기에서 -45~45도(0.1도 단위)와 90도를 정한 뒤 한 번에 적용한다 (되돌리기 한 번).
+  /// 편 이미지를 돌리므로 주석·배경 제거 마스크도 같은 각도로 돌린다 (기울기 보정과 같은 규칙).
+  Future<void> _rotateManual() async {
+    final p = _page;
+    final res = await Navigator.push<RotateResult>(
+        context,
+        MaterialPageRoute(
+            fullscreenDialog: true, builder: (_) => RotateScreen(image: p.flat, turns: p.quarterTurns)));
+    if (res == null || !mounted) return;
+    final cvAngle = normalizeRotation(-res.angle); // 화면에서 시계 방향 + → OpenCV 는 반시계 +
+    final q = normalizeQuarter(res.turnsDelta);
+    if (cvAngle == 0 && q == 0) return;
+    var ok = true;
+    await _work(() async {
+      _push();
+      try {
+        if (cvAngle != 0) {
+          final (w, h) = await _imageSize(p.flat);
+          final bytes = await compute(rotateFlat, (p.flat, cvAngle));
+          final mask = p.cutMask == null ? null : await compute(rotateMask, (p.cutMask!, cvAngle));
+          if (p.annotations.isNotEmpty) p.annotations = rotateAnnotations(p.annotations, cvAngle, w, h);
+          p.flat = bytes;
+          p.cutMask = mask;
+          p.rawFlat = null; // 정리 취소용 원본은 이 회전과 어긋나므로 버린다 (되돌리기 버튼으로 취소)
+        }
+        if (q == 3) {
+          _turn(p, -1);
+        } else {
+          for (var i = 0; i < q; i++) {
+            _turn(p, 1);
+          }
+        }
+        await p.render();
+      } catch (e) {
+        debugPrint('수동 회전 실패: $e');
+        ok = false;
+      }
+    });
+    if (!ok) {
+      if (_history.isNotEmpty) _undo();
+      _toast('회전하지 못했어요. 다시 시도해 주세요');
+      return;
+    }
+    _toast('돌렸어요 · 되돌리기로 취소');
+  }
+
+  String _wmText = '';
+
+  /// 워터마크 넣기: 글자 그림을 서명처럼 페이지 위에 얹는다(되돌리기·회전에 따라 움직이고, 원본 비교에는 안 들어간다).
+  Future<void> _watermarkAdd() async {
+    final p = _page;
+    final c = await Navigator.push<WatermarkChoice>(
+        context,
+        MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (_) => WatermarkScreen(image: p.jpg, pageCount: _pages.length, initialText: _wmText)));
+    if (c == null || !mounted) return;
+    _wmText = c.text;
+    WatermarkPng? wm;
+    try {
+      wm = await renderWatermarkPng(c.text, color: c.color, opacity: c.opacity, angle: c.angle);
+    } catch (e) {
+      debugPrint('워터마크 그림 실패: $e');
+    }
+    if (wm == null) {
+      _toast('워터마크 글자를 그리지 못했어요. 다른 글자로 바꿔 보세요');
+      return;
+    }
+    final mark = wm;
+    var n = 0;
+    await _work(() async {
+      _push();
+      for (final q in List.of(c.allPages ? _pages : [p])) {
+        if (!_pages.contains(q)) continue;
+        final (w, h) = await _imageSize(q.jpg);
+        final r = watermarkPlacement(
+            pageW: w.toDouble(),
+            pageH: h.toDouble(),
+            pngW: mark.width.toDouble(),
+            pngH: mark.height.toDouble(),
+            widthFrac: c.widthFrac,
+            cx: c.cx,
+            cy: c.cy);
+        q.stamps.add(Stamp(mark.png, Rect.fromLTWH(r.left, r.top, r.width, r.height)));
+        await q.render();
+        n++;
+      }
+    });
+    _toast('워터마크를 넣었어요${n > 1 ? ' ($n페이지)' : ''} · 지우려면 되돌리기 또는 서명 모두 지우기');
+  }
+
+  /// 지우개: 지금 모습(필터 전, 회전 반영)을 지우개 화면에 주고, 결과를 편 이미지로 되돌려 넣는다.
+  Future<void> _erase() async {
+    final p = _page;
+    final turns = normalizeQuarter(p.quarterTurns);
+    Uint8List view;
+    try {
+      view = await compute(renderPage, (p.flat, ScanMode.original, turns, null, 1.0));
+    } catch (e) {
+      debugPrint('지우개 준비 실패: $e');
+      _toast('지우개를 열지 못했어요. 다시 시도해 주세요');
+      return;
+    }
+    if (!mounted) return;
+    Uint8List? res;
+    try {
+      res = await openEraseScreen(context, view);
+    } catch (e) {
+      debugPrint('지우개 화면 실패: $e');
+      _toast('지우개를 쓰지 못했어요. 다시 시도해 주세요');
+      return;
+    }
+    if (res == null || !mounted) return;
+    final done = res;
+    var ok = true;
+    await _work(() async {
+      _push();
+      try {
+        p.flat = await compute(renderPage, (done, ScanMode.original, (4 - turns) % 4, null, 1.0));
+        p.rawFlat = null;
+        await p.render();
+      } catch (e) {
+        debugPrint('지우개 반영 실패: $e');
+        ok = false;
+      }
+    });
+    if (!ok) {
+      if (_history.isNotEmpty) _undo();
+      _toast('지운 결과를 반영하지 못했어요. 다시 시도해 주세요');
+      return;
+    }
+    _toast('지웠어요 · 되돌리기로 취소');
+  }
+
+  /// 그림자 지우기 (길게 누르면 모든 페이지)
+  Future<void> _shadow({bool all = false}) async {
+    var failed = false;
+    final n = await _fixFlat((f) async {
+      try {
+        return (await removeShadows(f), 1.0);
+      } catch (e) {
+        debugPrint('그림자 지우기 실패: $e');
+        failed = true;
+        return (f, 0.0);
+      }
+    }, all: all);
+    if (failed) {
+      _toast('그림자를 지우지 못했어요. 다시 시도해 주세요');
+    } else {
+      _toast('그림자를 지웠어요${all ? ' ($n페이지)' : ''} · 되돌리기로 취소');
+    }
+  }
 
   /// 자동 정리: 손가락 지우기 + 그림자·빛 반사 고르게. 다시 누르면 되돌린다.
   Future<void> _clean() async {
@@ -378,17 +611,18 @@ class _EditorScreenState extends State<EditorScreen> {
     if (ok != true || !mounted) return;
     _push();
     var count = 0;
+    final opts = MosaicOptions();
     while (mounted) {
       final res = await Navigator.push<(Rect, bool)>(
-          context, MaterialPageRoute(builder: (_) => RectCropScreen(image: p.jpg, mosaic: true)));
+          context, MaterialPageRoute(builder: (_) => RectCropScreen(image: p.jpg, mosaic: true, options: opts)));
       if (res == null || !mounted) break;
       final r = _toFlatRect(res.$1, p.quarterTurns);
       final box = [r.left, r.top, r.right, r.bottom];
       var failed = false;
       await _work(() async {
         try {
-          final flat = await compute(mosaicNorm, (p.flat, [box]));
-          final raw = p.rawFlat == null ? null : await compute(mosaicNorm, (p.rawFlat!, [box]));
+          final flat = await compute(mosaicNorm, (p.flat, [box], opts.level, opts.blur));
+          final raw = p.rawFlat == null ? null : await compute(mosaicNorm, (p.rawFlat!, [box], opts.level, opts.blur));
           final shared = _pages.where((q) => !identical(q, p) && identical(q.det, old)).toList();
           final det = await _wholeDet(flat);
           // 양면 짝은 각자 자기 편 이미지가 새 원본이 된다 (옛 원본은 아무도 안 써서 저장 때 지워진다)
@@ -853,10 +1087,14 @@ class _EditorScreenState extends State<EditorScreen> {
               controller: _pager,
               itemCount: _pages.length,
               physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
-              onPageChanged: (i) => setState(() {
-                _index = i;
-                _zoomed = false;
-              }),
+              onPageChanged: (i) {
+                setState(() {
+                  _index = i;
+                  _zoomed = false;
+                  _compare = false;
+                });
+                _ensureOrig();
+              },
               itemBuilder: (_, i) => Padding(
                 padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
                 child: Stack(children: [
@@ -864,12 +1102,22 @@ class _EditorScreenState extends State<EditorScreen> {
                   Positioned.fill(
                     child: _ZoomPage(
                       key: ObjectKey(_pages[i]),
-                      image: _compare && i == _index ? _pages[i].flat : _pages[i].jpg,
+                      image: _compare && i == _index && _origReady ? _orig! : _pages[i].jpg,
                       onZoom: (z) {
                         if (mounted && i == _index && z != _zoomed) setState(() => _zoomed = z);
                       },
                     ),
                   ),
+                  if (_compare && i == _index)
+                    Positioned(
+                      right: 8,
+                      top: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(color: AppColors.accent, borderRadius: BorderRadius.circular(6)),
+                        child: const Text('처음 원본', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
                   Positioned(
                     left: 8,
                     top: 8,
@@ -915,19 +1163,25 @@ class _EditorScreenState extends State<EditorScreen> {
                       duration: const Duration(milliseconds: 250), curve: Curves.easeOut),
             ),
             const Spacer(),
-            GestureDetector(
-              onTapDown: (_) => setState(() => _compare = true),
-              onTapUp: (_) => setState(() => _compare = false),
-              onTapCancel: () => setState(() => _compare = false),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(
-                    color: Colors.white10, borderRadius: BorderRadius.circular(6)),
-                child: const Row(children: [
-                  Icon(Icons.compare, color: Colors.white, size: 18),
-                  SizedBox(width: 6),
-                  Text('비교', style: TextStyle(color: Colors.white)),
-                ]),
+            // 누르는 동안 처음 찍은/가져온 원본, 손을 떼면 지금 모습
+            Tooltip(
+              message: '누르고 있는 동안 처음 원본을 보여 줘요',
+              child: Listener(
+                onPointerDown: (_) => _compareDown(),
+                onPointerUp: (_) => _compareUp(),
+                onPointerCancel: (_) => _compareUp(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                      color: _compare ? AppColors.accent : Colors.white10, borderRadius: BorderRadius.circular(6)),
+                  child: const Row(children: [
+                    Icon(Icons.compare, color: Colors.white, size: 18),
+                    SizedBox(width: 6),
+                    Text('원본', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                    SizedBox(width: 4),
+                    Text('꾹', style: TextStyle(color: Colors.white54, fontSize: 11)),
+                  ]),
+                ),
               ),
             ),
           ]),
@@ -1012,44 +1266,63 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
         ),
-        // 도구 모음
+        // 도구 모음: 자주 쓰는 것부터. 옆으로 밀어서 보고, 오른쪽 위 작은 점이 있는 도구는 길게 누르면 다른 동작이 돼요.
+        const Padding(
+          padding: EdgeInsets.only(left: 16),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text('옆으로 밀어 더 보기 · 점(•) 있는 도구는 길게 누르면 모든 페이지에 적용',
+                style: TextStyle(color: Colors.white38, fontSize: 11)),
+          ),
+        ),
         SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(4, 8, 12, 8),
+            padding: const EdgeInsets.fromLTRB(4, 2, 12, 8),
             child: Row(children: [
-              // 도구가 많아 옆으로 밀어서 보기
               Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(children: [
-                    _Tool(Icons.add_photo_alternate_outlined, '추가하기', _busy ? null : _add),
-                    _Tool(Icons.camera_alt_outlined, '다시 찍기', _busy ? null : _retake),
-                    // 누르면 오른쪽 90°, 길게 누르면 왼쪽 90°
-                    _Tool(Icons.rotate_right, '회전', _busy ? null : () => _rotate(1),
-                        onLongPress: _busy ? null : () => _rotate(-1)),
-                    _Tool(Icons.crop, '윤곽 수정', _busy ? null : _crop),
-                    _Tool(Icons.crop_free_rounded, '영역 자르기', _busy ? null : _areaCrop),
-                    _Tool(Icons.blur_on_rounded, '모자이크', _busy ? null : _mosaic),
-                    // 누르면 이 페이지(다시 누르면 복원), 길게 누르면 모든 페이지
-                    _Tool(_page.cutMask != null ? Icons.layers_clear_rounded : Icons.auto_awesome_rounded,
-                        _page.cutMask != null ? '배경 복원' : '배경 제거', _busy ? null : _removeBg,
-                        onLongPress: _busy ? null : () => _removeBg(all: true)),
-                    _Tool(Icons.text_fields, '텍스트 추출', _busy ? null : _extractText),
-                    _Tool(_page.cleaned ? Icons.auto_fix_off_rounded : Icons.auto_fix_high_rounded,
-                        _page.cleaned ? '정리 취소' : '자동 정리', _busy ? null : _clean),
-                    // 누르면 이 페이지, 길게 누르면 모든 페이지
-                    _Tool(Icons.flare_rounded, '빛반사 제거', _busy ? null : _glare,
-                        onLongPress: _busy ? null : () => _glare(all: true)),
-                    _Tool(Icons.straighten_rounded, '기울기 보정', _busy ? null : _deskew,
-                        onLongPress: _busy ? null : () => _deskew(all: true)),
-                    _Tool(Icons.water_drop_outlined, '워터마크 지우기', _busy ? null : _watermark,
-                        onLongPress: _busy ? null : () => _watermark(all: true)),
-                    _Tool(Icons.waves_rounded, '물결무늬 지우기', _busy ? null : _moire,
-                        onLongPress: _busy ? null : () => _moire(all: true)),
-                    _Tool(Icons.draw_rounded, '서명', _busy ? null : _sign),
-                    _Tool(Icons.edit_rounded, '손글씨·글자', _busy ? null : _annotate),
-                  ]),
+                child: ShaderMask(
+                  // 오른쪽 끝을 흐리게 해서 더 있다는 걸 보여 준다
+                  shaderCallback: (r) => const LinearGradient(
+                    colors: [Colors.white, Colors.white, Colors.transparent],
+                    stops: [0, .9, 1],
+                  ).createShader(r),
+                  blendMode: BlendMode.dstIn,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(children: [
+                      // 누르면 오른쪽 90도, 길게 누르면 왼쪽 90도
+                      _Tool(Icons.rotate_right, '회전', _busy ? null : () => _rotate(1),
+                          onLongPress: _busy ? null : () => _rotate(-1)),
+                      _Tool(Icons.screen_rotation_alt_rounded, '수동 회전', _busy ? null : _rotateManual),
+                      _Tool(Icons.crop_free_rounded, '영역 자르기', _busy ? null : _areaCrop),
+                      _Tool(Icons.crop, '윤곽 수정', _busy ? null : _crop),
+                      _Tool(Icons.straighten_rounded, '기울기 자동', _busy ? null : _deskew,
+                          onLongPress: _busy ? null : () => _deskew(all: true)),
+                      _Tool(Icons.cleaning_services_rounded, '지우개', _busy ? null : _erase),
+                      _Tool(Icons.contrast_rounded, '그림자 지우기', _busy ? null : _shadow,
+                          onLongPress: _busy ? null : () => _shadow(all: true)),
+                      _Tool(Icons.blur_on_rounded, '모자이크', _busy ? null : _mosaic),
+                      _Tool(Icons.branding_watermark_rounded, '워터마크 넣기', _busy ? null : _watermarkAdd),
+                      _Tool(Icons.edit_rounded, '손글씨·글자', _busy ? null : _annotate),
+                      _Tool(Icons.draw_rounded, '서명', _busy ? null : _sign),
+                      _Tool(_page.cleaned ? Icons.auto_fix_off_rounded : Icons.auto_fix_high_rounded,
+                          _page.cleaned ? '정리 취소' : '자동 정리', _busy ? null : _clean),
+                      _Tool(Icons.flare_rounded, '빛반사 제거', _busy ? null : _glare,
+                          onLongPress: _busy ? null : () => _glare(all: true)),
+                      _Tool(Icons.water_drop_outlined, '워터마크 지우기', _busy ? null : _watermark,
+                          onLongPress: _busy ? null : () => _watermark(all: true)),
+                      _Tool(Icons.waves_rounded, '물결무늬 지우기', _busy ? null : _moire,
+                          onLongPress: _busy ? null : () => _moire(all: true)),
+                      // 누르면 이 페이지(다시 누르면 복원), 길게 누르면 모든 페이지
+                      _Tool(_page.cutMask != null ? Icons.layers_clear_rounded : Icons.auto_awesome_rounded,
+                          _page.cutMask != null ? '배경 복원' : '배경 제거', _busy ? null : _removeBg,
+                          onLongPress: _busy ? null : () => _removeBg(all: true)),
+                      _Tool(Icons.text_fields, '텍스트 추출', _busy ? null : _extractText),
+                      _Tool(Icons.add_photo_alternate_outlined, '추가하기', _busy ? null : _add),
+                      _Tool(Icons.camera_alt_outlined, '다시 찍기', _busy ? null : _retake),
+                    ]),
+                  ),
                 ),
               ),
               const SizedBox(width: 6),
@@ -1114,9 +1387,18 @@ class _Tool extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, color: Colors.white, size: 26),
+            Stack(clipBehavior: Clip.none, children: [
+              Icon(icon, color: Colors.white, size: 26),
+              if (onLongPress != null)
+                Positioned(
+                  right: -4,
+                  top: -2,
+                  child: Container(
+                      width: 7, height: 7, decoration: const BoxDecoration(color: AppColors.accent, shape: BoxShape.circle)),
+                ),
+            ]),
             const SizedBox(height: 4),
-            Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+            Text(label, textAlign: TextAlign.center, maxLines: 2, style: const TextStyle(color: Colors.white, fontSize: 12)),
           ]),
         ),
       ),

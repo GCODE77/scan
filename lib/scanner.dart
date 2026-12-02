@@ -6,6 +6,7 @@ import 'dart:ui' show Offset, Rect;
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
 import 'annotation_geom.dart';
+import 'edit_calc.dart';
 
 /// 페이지 윤곽. 위·아래 가장자리를 각각 조절점 5개(왼쪽 끝 → 오른쪽 끝)로 표현한다.
 /// 양면(spread) 모드에서는 가운데 점(인덱스 [kMid])이 책 가운데 접히는 선(제본선)이다.
@@ -2013,6 +2014,15 @@ Future<Uint8List> rotateMask((Uint8List, double) args) async {
   return cv.imencode('.png', r).$2;
 }
 
+/// isolate에서 실행된다: 편 이미지를 중심 기준 [angle]도 돌린다 (양수는 시계 반대 방향, 같은 크기, 모서리는 주변 색으로).
+/// 기울기 보정(deskewPage)과 같은 변환이라 주석·마스크도 같은 각도로 돌리면 된다. 수동 회전에 쓴다.
+Future<Uint8List> rotateFlat((Uint8List, double) args) async {
+  final (flat, angle) = args;
+  final img = cv.imdecode(flat, cv.IMREAD_COLOR);
+  final m = cv.getRotationMatrix2D(cv.Point2f(img.cols / 2, img.rows / 2), angle, 1);
+  return _encode(cv.warpAffine(img, m, (img.cols, img.rows), flags: cv.INTER_CUBIC, borderMode: cv.BORDER_REPLICATE));
+}
+
 /// isolate에서 실행된다: 사진(또는 마스크 PNG)에서 사각형 영역만 잘라낸다.
 /// (데이터, [왼쪽, 위, 오른쪽, 아래] 0~1 비율, 마스크인지)
 Future<Uint8List> cropNorm((Uint8List, List<double>, bool) args) async {
@@ -2026,16 +2036,14 @@ Future<Uint8List> cropNorm((Uint8List, List<double>, bool) args) async {
   return isMask ? cv.imencode('.png', c).$2 : _encode(c);
 }
 
-/// 모자이크 블록 한 변(픽셀): 영역의 짧은 변의 20%, 최소 12. 영역보다 크지 않게. (tools/verify_mosaic.py 와 같은 식)
-int mosaicBlock(int w, int h) {
-  final m = math.min(w, h);
-  return math.min(math.max(12, (m * 0.2).round()), m);
-}
+/// 모자이크 블록 한 변(픽셀): 영역의 짧은 변 x 세기 단계 비율, 최소 12. 영역보다 크지 않게. (계산은 edit_calc.dart)
+int mosaicBlock(int w, int h, [int level = kMosaicDefaultLevel]) => mosaicBlockSize(w, h, level);
 
 /// isolate에서 실행된다: 사진에서 사각형 영역들만 모자이크한다. 영역 밖 픽셀은 바뀌지 않는다.
-/// (데이터, 영역들 [왼쪽, 위, 오른쪽, 아래] 0~1 비율). 영역은 축소(INTER_AREA, 블록 평균)했다가 확대(INTER_NEAREST)한다.
-Future<Uint8List> mosaicNorm((Uint8List, List<List<double>>) args) async {
-  final (data, boxes) = args;
+/// (데이터, 영역들 [왼쪽, 위, 오른쪽, 아래] 0~1 비율, 세기 단계 1~5, 흐리게 하기).
+/// 블록 방식은 영역을 축소(INTER_AREA, 블록 평균)했다가 확대(INTER_NEAREST)하고, 흐리게는 같은 크기의 가우시안 흐림을 쓴다.
+Future<Uint8List> mosaicNorm((Uint8List, List<List<double>>, int, bool) args) async {
+  final (data, boxes, level, blur) = args;
   final img = cv.imdecode(data, cv.IMREAD_COLOR);
   for (final r in boxes) {
     final x0 = (r[0] * img.cols).round().clamp(0, img.cols - 1);
@@ -2043,8 +2051,13 @@ Future<Uint8List> mosaicNorm((Uint8List, List<List<double>>) args) async {
     final x1 = (r[2] * img.cols).round().clamp(x0 + 1, img.cols);
     final y1 = (r[3] * img.rows).round().clamp(y0 + 1, img.rows);
     final w = x1 - x0, h = y1 - y0;
-    final b = mosaicBlock(w, h);
+    final b = mosaicBlock(w, h, level);
     final roi = img.region(cv.Rect(x0, y0, w, h));
+    if (blur) {
+      final k = (b | 1); // 홀수 크기
+      cv.gaussianBlur(roi, (k, k), 0, borderType: cv.BORDER_REPLICATE | cv.BORDER_ISOLATED).copyTo(roi);
+      continue;
+    }
     final small = cv.resize(roi, ((w / b).ceil(), (h / b).ceil()), interpolation: cv.INTER_AREA);
     final big = cv.resize(small, (w, h), interpolation: cv.INTER_NEAREST);
     big.copyTo(roi);

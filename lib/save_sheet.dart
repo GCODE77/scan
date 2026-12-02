@@ -126,7 +126,7 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
   final total = pages.length, selected = selectedPages.length;
   final o = SaveOptions()
     // 파일 이름에 쓸 수 없는 글자는 바꾼다
-    ..name = docName.replaceAll(RegExp(r'[\/:*?"<>|]'), '-').replaceAll(' ', '_')
+    ..name = safeFileName(docName)
     ..onlySelected = selected > 0
     ..docMemo = docMemo;
   await _SavePrefs.load(o);
@@ -208,7 +208,7 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
       }
       void go(SaveTarget t) {
         if (!zipVisible) o.zip = false; // 안 보이는 ZIP 설정(지난 설정)이 남아 동작을 바꾸지 않게
-        o.name = nameCtl.text.trim().isEmpty ? o.name : nameCtl.text.trim();
+        o.name = nameCtl.text.trim().isEmpty ? o.name : safeFileName(nameCtl.text, fallback: o.name);
         o.password = normalizePassword(usePw, pwCtl.text);
         o.zipPassword = o.zip && zipVisible ? normalizePassword(true, zipPwCtl.text) : null;
         o.watermark = o.layout == PageLayout.normal ? normalizeWatermark(useWm, wmCtl.text) : null;
@@ -661,10 +661,15 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
   // 기기 저장: 사진은 갤러리로, PDF·TXT는 저장 위치를 고르는 시스템 저장 창으로
   final bothImages = o.formats.contains(SaveFormat.jpg) && o.formats.contains(SaveFormat.png);
   var photos = 0;
+  var photoDenied = false;
   final docs = <String>[];
   for (final (name, bytes, mime) in outs) {
     if (mime.startsWith('image/')) {
-      if (photos == 0 && !await Gal.hasAccess(toAlbum: true)) await VaultAuth.external(() => Gal.requestAccess(toAlbum: true));
+      if (!photoDenied && photos == 0 && !await Gal.hasAccess(toAlbum: true)) {
+        final granted = await VaultAuth.external(() => Gal.requestAccess(toAlbum: true));
+        if (!granted) photoDenied = true;
+      }
+      if (photoDenied) continue; // 권한이 없으면 사진만 건너뛰고 나머지 형식은 계속 저장
       // JPG·PNG를 같이 저장하면 이름이 겹치지 않게 확장자를 이름에 남긴다
       final gname = bothImages ? name.replaceAll('.', '_') : name.substring(0, name.lastIndexOf('.'));
       await Gal.putImageBytes(bytes, album: 'BookScan', name: gname);
@@ -678,7 +683,9 @@ Future<String?> runSave(List<ScanPage> pages, SaveOptions o, SaveTarget target) 
     if (docs.isNotEmpty) docs.join(', '),
     if (photos > 0) '사진 $photos장(갤러리 BookScan 앨범)',
   ];
-  return parts.isEmpty ? null : '${parts.join(' + ')} 저장 완료';
+  if (photoDenied) parts.add('사진은 권한이 없어 저장하지 못했어요');
+  if (parts.isEmpty) return '저장하지 않았어요 (저장 창을 닫았어요)';
+  return photoDenied ? parts.join(' / ') : '${parts.join(' + ')} 저장 완료';
 }
 
 /// 페이지 사진마다 워터마크를 얹는다. 글자는 메인 isolate에서 투명 PNG로 한 번 그리고,
@@ -958,7 +965,8 @@ Future<Uint8List> _buildPdf(List<ScanPage> pages, SaveOptions o, int? maxSide, i
 }
 
 /// 공유하기: 형식을 (여러 개) 고르고 누르면 안드로이드 공유 창(카카오톡·메일 등)이 열린다.
-Future<void> shareDocument(BuildContext context, List<ScanPage> pages, String docName) async {
+Future<void> shareDocument(BuildContext context, List<ScanPage> pages, String docName,
+    {OcrLang ocrLang = OcrLang.korean}) async {
   final picked = <SaveFormat>{SaveFormat.pdf};
   final formats = await showModalBottomSheet<Set<SaveFormat>>(
     context: context,
@@ -1016,8 +1024,62 @@ Future<void> shareDocument(BuildContext context, List<ScanPage> pages, String do
   );
   if (formats == null || formats.isEmpty) return;
   final o = SaveOptions()
-    ..name = docName.replaceAll(RegExp(r'[\/:*?"<>|]'), '-').replaceAll(' ', '_')
+    ..name = safeFileName(docName)
     ..formats = formats
     ..quality = SaveQuality.standard;
-  await runSave(pages, o, SaveTarget.share);
+  if (!context.mounted) return;
+  if (_sharing) return; // 연타로 두 번 만들지 않는다
+  _sharing = true;
+  final nav = Navigator.of(context, rootNavigator: true);
+  final messenger = ScaffoldMessenger.of(context);
+  var dialogUp = false;
+  void closeDialog() {
+    if (dialogUp) {
+      dialogUp = false;
+      nav.pop();
+    }
+  }
+
+  try {
+    dialogUp = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(children: [
+            SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 3)),
+            SizedBox(width: 16),
+            Expanded(child: Text('공유할 파일을 만드는 중…')),
+          ]),
+        ),
+      ),
+    );
+    // 글자 인식이 안 끝난 페이지는 TXT·DOCX·엑셀이 비므로 여기서 마저 인식한다
+    final needOcr = formats.contains(SaveFormat.txt) ||
+        formats.contains(SaveFormat.docx) ||
+        formats.contains(SaveFormat.xlsx) ||
+        formats.contains(SaveFormat.pdf);
+    if (needOcr) {
+      for (final p in pages.where((p) => p.ocr == null)) {
+        try {
+          p.ocr = await Ocr.recognize(p, lang: ocrLang);
+        } catch (e) {
+          debugPrint('공유 중 OCR 실패: $e');
+        }
+      }
+    }
+    await runSave(pages, o, SaveTarget.share);
+    closeDialog();
+  } catch (e) {
+    debugPrint('공유 실패: $e');
+    closeDialog();
+    messenger.showSnackBar(SnackBar(content: Text(friendlyIoMessage(e, action: '공유'))));
+  } finally {
+    closeDialog();
+    _sharing = false;
+  }
 }
+
+bool _sharing = false;

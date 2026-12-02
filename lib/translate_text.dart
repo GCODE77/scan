@@ -175,3 +175,124 @@ String buildTranslationTxt(List<String> source, List<String> translated, {bool b
   }
   return b.join('\n\n');
 }
+
+// ---- 번역 언어 이름·정렬·오류 안내 (순수) ----
+
+/// ML Kit 번역이 지원하는 언어의 한국어 이름. 키는 TranslateLanguage 열거 이름.
+const kLangLabels = <String, String>{
+  'afrikaans': '아프리칸스어',
+  'albanian': '알바니아어',
+  'arabic': '아랍어',
+  'belarusian': '벨라루스어',
+  'bengali': '벵골어',
+  'bulgarian': '불가리아어',
+  'catalan': '카탈루냐어',
+  'chinese': '중국어',
+  'croatian': '크로아티아어',
+  'czech': '체코어',
+  'danish': '덴마크어',
+  'dutch': '네덜란드어',
+  'english': '영어',
+  'esperanto': '에스페란토어',
+  'estonian': '에스토니아어',
+  'finnish': '핀란드어',
+  'french': '프랑스어',
+  'galician': '갈리시아어',
+  'georgian': '조지아어',
+  'german': '독일어',
+  'greek': '그리스어',
+  'gujarati': '구자라트어',
+  'haitian': '아이티크리올어',
+  'hebrew': '히브리어',
+  'hindi': '힌디어',
+  'hungarian': '헝가리어',
+  'icelandic': '아이슬란드어',
+  'indonesian': '인도네시아어',
+  'irish': '아일랜드어',
+  'italian': '이탈리아어',
+  'japanese': '일본어',
+  'kannada': '칸나다어',
+  'korean': '한국어',
+  'latvian': '라트비아어',
+  'lithuanian': '리투아니아어',
+  'macedonian': '마케도니아어',
+  'malay': '말레이어',
+  'maltese': '몰타어',
+  'marathi': '마라티어',
+  'norwegian': '노르웨이어',
+  'persian': '페르시아어',
+  'polish': '폴란드어',
+  'portuguese': '포르투갈어',
+  'romanian': '루마니아어',
+  'russian': '러시아어',
+  'slovak': '슬로바키아어',
+  'slovenian': '슬로베니아어',
+  'spanish': '스페인어',
+  'swahili': '스와힐리어',
+  'swedish': '스웨덴어',
+  'tagalog': '타갈로그어',
+  'tamil': '타밀어',
+  'telugu': '텔루구어',
+  'thai': '태국어',
+  'turkish': '튀르키예어',
+  'ukrainian': '우크라이나어',
+  'urdu': '우르두어',
+  'vietnamese': '베트남어',
+  'welsh': '웨일스어',
+};
+
+/// 목록 위쪽에 먼저 보이는 자주 쓰는 언어 (이 순서대로)
+const kCommonLangNames = [
+  'korean',
+  'english',
+  'japanese',
+  'chinese',
+  'vietnamese',
+  'thai',
+  'indonesian',
+  'spanish',
+  'french',
+  'german',
+  'russian',
+];
+
+/// 한국어 이름. 표에 없으면 열거 이름을 그대로.
+String langLabel(String name) => kLangLabels[name] ?? name;
+
+/// 자주 쓰는 언어를 정해진 순서로 앞에, 나머지는 한국어 이름 가나다순으로.
+List<String> sortLangNames(Iterable<String> names) {
+  final set = names.toSet();
+  final common = [for (final n in kCommonLangNames) if (set.contains(n)) n];
+  final rest = [for (final n in set) if (!kCommonLangNames.contains(n)) n]
+    ..sort((a, b) {
+      final c = langLabel(a).compareTo(langLabel(b));
+      return c != 0 ? c : a.compareTo(b);
+    });
+  return [...common, ...rest];
+}
+
+/// 모델 받기·지우기 실패 종류
+enum TransFail { network, storage, other }
+
+/// 예외 글자에서 실패 종류를 짐작한다 (코드는 사용자에게 보이지 않는다).
+TransFail classifyTransError(Object e) {
+  final s = e.toString().toLowerCase();
+  if (RegExp(r'space|storage|enospc|disk|quota|no_space').hasMatch(s)) return TransFail.storage;
+  if (RegExp(r'network|unknownhost|unknown host|timeout|timed out|connect|internet|offline|unreachable|socket|ssl|dns').hasMatch(s)) {
+    return TransFail.network;
+  }
+  return TransFail.other;
+}
+
+String transFailMessage(TransFail f) => switch (f) {
+      TransFail.network => '인터넷에 연결되어 있지 않거나 연결이 불안정합니다. 연결을 확인한 뒤 다시 시도해 주세요',
+      TransFail.storage => '저장 공간이 부족합니다. 공간을 비운 뒤 다시 시도해 주세요',
+      TransFail.other => '모델을 받지 못했습니다. 잠시 뒤 다시 시도해 주세요',
+    };
+
+/// 모델 한 개의 대략 크기(MB)
+const kModelMb = 30;
+
+/// 받은 언어 수 안내 글
+String modelSummary(int have, int total) =>
+    have == 0 ? '받은 언어 없음 (전체 $total개 중)' : '받은 언어 $have개 · 약 ${have * kModelMb}MB 사용 (전체 $total개 중)';

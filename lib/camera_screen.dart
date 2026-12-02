@@ -265,8 +265,51 @@ class _CameraScreenState extends State<CameraScreen> {
     if (mounted && seq == _focusSeq) setState(() => _focusAt = null);
   }
 
+  bool _leaving = false;
+
+  /// X·뒤로가기: 찍은 장이 있으면 버릴지 묻는다 (버리기 / 계속 찍기 / 편집으로).
+  Future<void> _tryLeave() async {
+    if (_leaving) return;
+    final n = _pages.length + _processing;
+    if (n == 0) {
+      Navigator.pop(context);
+      return;
+    }
+    _leaving = true;
+    try {
+      final r = await showDialog<String>(
+        context: context,
+        builder: (d) => AlertDialog(
+          title: Text('찍은 $n장을 버릴까요?'),
+          content: const Text('지금 나가면 찍은 사진이 사라집니다.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(d, 'discard'), child: const Text('버리기', style: TextStyle(color: Colors.redAccent))),
+            TextButton(onPressed: () => Navigator.pop(d, 'edit'), child: const Text('편집으로')),
+            FilledButton(onPressed: () => Navigator.pop(d, 'keep'), child: const Text('계속 찍기')),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (r == 'discard') {
+        Navigator.pop(context);
+      } else if (r == 'edit') {
+        await _finish();
+      }
+    } finally {
+      _leaving = false;
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(
+        canPop: _pages.isEmpty && _processing == 0,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _tryLeave();
+        },
+        child: _buildBody(context),
+      );
+
+  Widget _buildBody(BuildContext context) {
     final c = _controller;
     final count = _pages.length;
     return Scaffold(
@@ -277,7 +320,7 @@ class _CameraScreenState extends State<CameraScreen> {
             Row(children: [
               IconButton(
                 icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: () => Navigator.pop(context),
+                onPressed: _tryLeave,
               ),
               const Spacer(),
               // 자동 셔터 켜기/끄기

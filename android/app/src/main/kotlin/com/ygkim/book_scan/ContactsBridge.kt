@@ -31,7 +31,14 @@ class ContactsBridge(private val activity: MainActivity, messenger: BinaryMessen
     private val main = Handler(Looper.getMainLooper())
     private var pendingPerm: MethodChannel.Result? = null
 
+    // 저장에 꼭 필요한 권한은 연락처 읽기·쓰기 둘뿐이다.
+    // GET_ACCOUNTS 는 계정 이름을 더 잘 보여 주는 데만 쓰므로 함께 묻되, 없어도 저장은 된다
+    // (15단계: 셋 다 요구하면 기기에 따라 GET_ACCOUNTS 만 허용되지 않아 저장이 영영 막힐 수 있었다).
     private val perms = arrayOf(
+        Manifest.permission.READ_CONTACTS,
+        Manifest.permission.WRITE_CONTACTS
+    )
+    private val askPerms = arrayOf(
         Manifest.permission.READ_CONTACTS,
         Manifest.permission.WRITE_CONTACTS,
         Manifest.permission.GET_ACCOUNTS
@@ -47,10 +54,11 @@ class ContactsBridge(private val activity: MainActivity, messenger: BinaryMessen
                         result.success(mapOf("status" to "denied"))
                     } else {
                         Thread {
+                            // 목록을 못 읽어도 '휴대폰(기기에만 저장)' 하나는 늘 돌려준다
                             val out: Map<String, Any?> = try {
                                 mapOf("status" to "ok", "accounts" to listAccounts())
-                            } catch (e: Exception) {
-                                mapOf("status" to "error")
+                            } catch (e: Throwable) {
+                                mapOf("status" to "ok", "accounts" to listOf(deviceOnly()), "error" to e.toString())
                             }
                             main.post { result.success(out) }
                         }.start()
@@ -66,7 +74,11 @@ class ContactsBridge(private val activity: MainActivity, messenger: BinaryMessen
                         val card = (call.argument<Map<String, Any?>>("card")) ?: emptyMap()
                         val photo = call.argument<ByteArray>("photo")
                         Thread {
-                            val out = insert(accounts, card, photo)
+                            val out: Map<String, Any?> = try {
+                                insert(accounts, card, photo)
+                            } catch (e: Throwable) {
+                                mapOf("status" to "error", "saved" to emptyList<String>(), "failed" to emptyList<String>(), "errors" to listOf(e.toString()))
+                            }
                             main.post { result.success(out) }
                         }.start()
                     }
@@ -90,13 +102,15 @@ class ContactsBridge(private val activity: MainActivity, messenger: BinaryMessen
             result.success(mapOf("granted" to true, "permanent" to false))
             return
         }
-        if (pendingPerm != null) {
-            result.success(mapOf("granted" to false, "permanent" to false))
-            return
+        // 앞 요청의 결과가 끝내 오지 않았으면(창이 닫히거나 화면이 다시 만들어진 경우) 그 요청은 거절로 끝내고
+        // 새로 묻는다. 예전에는 여기서 늘 거절을 돌려줘서, 한 번 꼬이면 앱을 끌 때까지 저장이 막혔다.
+        pendingPerm?.let {
+            pendingPerm = null
+            try { it.success(mapOf("granted" to granted(), "permanent" to false)) } catch (_: Exception) {}
         }
         pendingPerm = result
         try {
-            activity.requestPermissions(perms, REQ_PERM)
+            activity.requestPermissions(askPerms, REQ_PERM)
         } catch (e: Exception) {
             pendingPerm = null
             result.success(mapOf("granted" to false, "permanent" to false))
@@ -121,6 +135,9 @@ class ContactsBridge(private val activity: MainActivity, messenger: BinaryMessen
         val t = (type ?: "").lowercase()
         return t.contains("contact.phone") || t.contains("local")
     }
+
+    private fun deviceOnly(): Map<String, Any?> =
+        mapOf("key" to "|", "name" to null, "type" to null, "label" to "휴대폰 (기기에만 저장)", "local" to true)
 
     private fun listAccounts(): List<Map<String, Any?>> {
         val am = AccountManager.get(activity)
@@ -171,6 +188,8 @@ class ContactsBridge(private val activity: MainActivity, messenger: BinaryMessen
         } catch (_: Exception) {
         }
 
+        // 기기 고유 로컬 계정(삼성 vnd.sec.contact.phone 등)이 보이면 '계정 없음' 항목은 같은 곳이라 뺀다
+        if (found.any { (k, v) -> k != "|" && isDeviceLocal(v.second, v.first) }) found.remove("|")
         val out = ArrayList<Map<String, Any?>>()
         for ((key, v) in found) {
             val (name, type) = v
@@ -182,7 +201,7 @@ class ContactsBridge(private val activity: MainActivity, messenger: BinaryMessen
                 !name.isNullOrEmpty() -> "연락처 계정 · $name"
                 else -> "연락처 계정"
             }
-            out.add(mapOf("key" to key, "name" to name, "type" to type, "label" to label))
+            out.add(mapOf("key" to key, "name" to name, "type" to type, "label" to label, "local" to isDeviceLocal(type, name)))
         }
         return out
     }
@@ -261,40 +280,63 @@ class ContactsBridge(private val activity: MainActivity, messenger: BinaryMessen
         }
     }
 
+    /** 계정 하나에 연락처 1건. 성공하면 새 RawContact id, 실패하면 예외. */
+    private fun insertOne(type: String?, name: String?, rows: List<ContentValues>, photo: ByteArray?): Long {
+        val ops = ArrayList<ContentProviderOperation>()
+        ops.add(
+            ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, type)
+                .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, name)
+                .build()
+        )
+        for (cv in rows) {
+            val b = ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+            for ((k, v) in cv.valueSet()) b.withValue(k, v)
+            ops.add(b.build())
+        }
+        if (photo != null) {
+            ops.add(
+                ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                    .withValue(ContactsContract.Data.MIMETYPE, CommonDataKinds.Photo.CONTENT_ITEM_TYPE)
+                    .withValue(CommonDataKinds.Photo.PHOTO, photo)
+                    .build()
+            )
+        }
+        val res = activity.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+        val uri = res.firstOrNull()?.uri ?: throw IllegalStateException("no uri")
+        val id = android.content.ContentUris.parseId(uri)
+        if (id <= 0) throw IllegalStateException("bad id")
+        return id
+    }
+
     private fun insert(accounts: List<Map<String, Any?>>, card: Map<String, Any?>, photoSrc: ByteArray?): Map<String, Any?> {
         val photo = shrinkPhoto(photoSrc)
         val rows = rows(card)
         val saved = ArrayList<String>()
         val failed = ArrayList<String>()
-        for (acc in accounts) {
-            val key = "${acc["type"] ?: ""}|${acc["name"] ?: ""}"
+        val errors = ArrayList<String>()
+        var photoDropped = false
+        // 계정을 하나도 못 받았으면 기기에만 저장한다 (계정 0개여도 저장은 늘 된다)
+        val targets = if (accounts.isEmpty()) listOf(mapOf<String, Any?>("type" to null, "name" to null)) else accounts
+        for (acc in targets) {
+            val type = acc["type"] as? String
+            val name = acc["name"] as? String
+            val key = "${type ?: ""}|${name ?: ""}"
             try {
-                val ops = ArrayList<ContentProviderOperation>()
-                ops.add(
-                    ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, acc["type"])
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, acc["name"])
-                        .build()
-                )
-                for (cv in rows) {
-                    val b = ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
-                    for ((k, v) in cv.valueSet()) b.withValue(k, v)
-                    ops.add(b.build())
+                try {
+                    insertOne(type, name, rows, photo)
+                } catch (e: Exception) {
+                    // 사진 때문에 실패하는 계정(크기 제한 등)은 사진 없이 한 번 더
+                    if (photo == null) throw e
+                    insertOne(type, name, rows, null)
+                    photoDropped = true
                 }
-                if (photo != null) {
-                    ops.add(
-                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
-                            .withValue(ContactsContract.Data.MIMETYPE, CommonDataKinds.Photo.CONTENT_ITEM_TYPE)
-                            .withValue(CommonDataKinds.Photo.PHOTO, photo)
-                            .build()
-                    )
-                }
-                activity.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
                 saved.add(key)
             } catch (e: Exception) {
                 failed.add(key)
+                errors.add("$key: ${e.javaClass.simpleName} ${e.message ?: ""}".take(200))
             }
         }
         val status = when {
@@ -302,7 +344,7 @@ class ContactsBridge(private val activity: MainActivity, messenger: BinaryMessen
             saved.isEmpty() -> "error"
             else -> "partial"
         }
-        return mapOf("status" to status, "saved" to saved, "failed" to failed)
+        return mapOf("status" to status, "saved" to saved, "failed" to failed, "errors" to errors, "photoDropped" to photoDropped)
     }
 
     private fun insertIntent(card: Map<String, Any?>): Map<String, Any?> {

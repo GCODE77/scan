@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'ocr.dart';
 import 'theme.dart';
 import 'vault_auth.dart';
+import 'translate_models_screen.dart';
 import 'translate_service.dart';
 import 'translate_text.dart';
 
@@ -29,10 +30,12 @@ class _TranslateScreenState extends State<TranslateScreen> {
   var _showOriginal = false;
   var _busy = false;
   String _status = '';
+  Map<String, bool> _have = {};
 
   @override
   void initState() {
     super.initState();
+    _refreshHave();
     TranslateService.loadPrefs().then((p) {
       if (!mounted) return;
       setState(() {
@@ -44,8 +47,14 @@ class _TranslateScreenState extends State<TranslateScreen> {
 
   void _msg(String s) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
 
-  Future<bool> _ensureModels() async {
-    final need = await TranslateService.missing(modelsNeeded(_src, _tgt));
+  Future<void> _refreshHave() async {
+    final r = await Future.wait([for (final l in kTranslateLangs) TranslateService.isDownloaded(l)]);
+    if (!mounted) return;
+    setState(() => _have = {for (var i = 0; i < kTranslateLangs.length; i++) kTranslateLangs[i].code: r[i]});
+  }
+
+  /// 받기 확인 → 받기. 실패하면 한국어 안내와 '다시 시도'. 모두 받으면 true.
+  Future<bool> _downloadWithConfirm(List<TLang> need) async {
     if (need.isEmpty) return true;
     if (!mounted) return false;
     final names = need.map((l) => l.label).join(', ');
@@ -53,9 +62,9 @@ class _TranslateScreenState extends State<TranslateScreen> {
       context: context,
       builder: (d) => AlertDialog(
         title: const Text('번역 모델 받기'),
-        content: Text('이 언어 번역 모델(약 30MB)을 받을까요? Wi-Fi가 아니면 모바일 데이터가 쓰입니다.\n\n'
-            '받을 모델: $names${need.length > 1 ? ' (언어마다 약 30MB)' : ''}\n'
-            '한 번 받으면 인터넷 없이 번역합니다. 모델은 Google이 제공하며 비용은 없습니다.'),
+        content: Text('받을 모델: $names (약 ${need.length * kModelMb}MB)\n\n'
+            '약 30MB이고, Wi-Fi가 아니면 모바일 데이터가 쓰입니다. 한 번 받으면 인터넷 없이 번역합니다. '
+            '모델은 Google이 제공하며 비용은 없습니다.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('취소')),
           FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('받기')),
@@ -63,14 +72,58 @@ class _TranslateScreenState extends State<TranslateScreen> {
       ),
     );
     if (go != true || !mounted) return false;
-    for (var i = 0; i < need.length; i++) {
-      setState(() => _status = '번역 모델 받는 중 (${need[i].label}, ${i + 1}/${need.length})');
-      if (!await TranslateService.download(need[i])) {
-        if (mounted) _msg('번역 모델을 받지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요');
-        return false;
+    final wasBusy = _busy;
+    setState(() => _busy = true);
+    try {
+      for (var i = 0; i < need.length; i++) {
+        while (true) {
+          setState(() => _status = '번역 모델 받는 중 (${need[i].label}, ${i + 1}/${need.length})');
+          final fail = await TranslateService.downloadEx(need[i]);
+          if (fail == null) break;
+          if (!mounted) return false;
+          final retry = await showDialog<bool>(
+            context: context,
+            builder: (d) => AlertDialog(
+              title: Text('${need[i].label} 모델을 받지 못했습니다'),
+              content: Text(transFailMessage(fail)),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('닫기')),
+                FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('다시 시도')),
+              ],
+            ),
+          );
+          if (retry != true || !mounted) {
+            await _refreshHave();
+            return false;
+          }
+        }
       }
+    } finally {
+      if (mounted) setState(() => _busy = wasBusy);
     }
+    await _refreshHave();
     return true;
+  }
+
+  Future<bool> _ensureModels() async {
+    final need = await TranslateService.missing(modelsNeeded(_src, _tgt));
+    return _downloadWithConfirm(need);
+  }
+
+  /// 언어를 고른다. 안 받은 언어면 그 자리에서 받고, 받았으면 이어서 번역한다.
+  Future<void> _pick(bool isSrc, TLang l) async {
+    final have = _have[l.code] ?? await TranslateService.isDownloaded(l);
+    if (!have) {
+      if (!await _downloadWithConfirm([l])) return;
+    }
+    if (!mounted) return;
+    setState(() => isSrc ? _src = l : _tgt = l);
+    if (!have && _src.code != _tgt.code) _run();
+  }
+
+  Future<void> _openManage() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const TranslateModelsScreen()));
+    _refreshHave();
   }
 
   Future<void> _run() async {
@@ -123,7 +176,22 @@ class _TranslateScreenState extends State<TranslateScreen> {
           key: ValueKey('$label${v.code}'),
           isExpanded: true,
           decoration: InputDecoration(labelText: label, isDense: true),
-          items: [for (final l in kTranslateLangs) DropdownMenuItem(value: l, child: Text(l.label))],
+          selectedItemBuilder: (_) => [for (final l in kTranslateLangs) Text(l.label, overflow: TextOverflow.ellipsis)],
+          items: [
+            for (final l in kTranslateLangs)
+              DropdownMenuItem(
+                value: l,
+                child: Row(children: [
+                  Expanded(child: Text(l.label)),
+                  Text(
+                    _have.isEmpty ? '' : (_have[l.code] == true ? '받음 ✓' : '안 받음'),
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: _have[l.code] == true ? Colors.green.shade700 : AppColors.muted),
+                  ),
+                ]),
+              ),
+          ],
           onChanged: _busy ? null : (l) => on(l!),
         ),
       );
@@ -135,6 +203,7 @@ class _TranslateScreenState extends State<TranslateScreen> {
       appBar: AppBar(
         title: const Text('번역'),
         actions: [
+          IconButton(tooltip: '번역 언어 관리', icon: const Icon(Icons.language_rounded), onPressed: _busy ? null : _openManage),
           if (hasResult) ...[
             IconButton(
               tooltip: '복사',
@@ -162,11 +231,18 @@ class _TranslateScreenState extends State<TranslateScreen> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
               children: [
                 Row(children: [
-                  _picker('원문 언어', _src, (l) => setState(() => _src = l)),
+                  _picker('원문 언어', _src, (l) => _pick(true, l)),
                   const Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: Icon(Icons.arrow_forward_rounded)),
-                  _picker('번역할 언어', _tgt, (l) => setState(() => _tgt = l)),
+                  _picker('번역할 언어', _tgt, (l) => _pick(false, l)),
                 ]),
-                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: _busy ? null : _openManage,
+                    icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+                    label: Text('언어 관리 (받은 언어 ${_have.values.where((v) => v).length}개)'),
+                  ),
+                ),
                 Text('${_paras.length}개 문단을 묶어 번역합니다. 번역은 기기 안에서 이뤄지고, 처음 한 번만 모델을 받습니다.',
                     style: const TextStyle(color: AppColors.muted, fontSize: 13)),
                 const SizedBox(height: 12),

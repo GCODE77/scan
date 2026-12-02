@@ -1,14 +1,32 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'edit_calc.dart';
 import 'theme.dart';
+
+/// 모자이크 세기·방식. 화면이 바꾸고 부른 쪽이 읽는다 (여러 번 가릴 때 값이 이어진다).
+class MosaicOptions {
+  MosaicOptions({this.level = kMosaicDefaultLevel, this.blur = false});
+
+  /// 1(약) ~ 5(강)
+  int level;
+
+  /// true 면 블록 대신 흐리게
+  bool blur;
+}
 
 /// 사각형 영역 자르기: 페이지에서 쓰고 싶은 부분(영수증·명함·사진 한 장 등)만 고른다.
 /// 결과: (고른 영역 — 이미지 크기에 대한 0~1 비율, 복사본으로 추가할지). 취소하면 null.
 class RectCropScreen extends StatefulWidget {
-  const RectCropScreen({super.key, required this.image, this.mosaic = false});
+  const RectCropScreen({super.key, required this.image, this.mosaic = false, this.options});
 
   final Uint8List image;
+
+  /// 모자이크 모드의 세기·방식 (화면이 값을 바꾼다)
+  final MosaicOptions? options;
 
   /// true 면 모자이크용: 제목·버튼이 바뀌고 '이 영역 가리기' 하나만 둔다 (결과의 두 번째 값은 항상 false).
   final bool mosaic;
@@ -34,6 +52,8 @@ const _ratios = <(String, double?)>[
 class _RectCropScreenState extends State<RectCropScreen> {
   Rect _r = const Rect.fromLTRB(0.1, 0.1, 0.9, 0.9);
   Size? _px; // 이미지 픽셀 크기
+  ui.Image? _ui; // 모자이크 미리보기용
+  late final MosaicOptions _mo = widget.options ?? MosaicOptions();
   _Grip? _grip;
   double? _lock; // 모서리를 끌 때 지킬 가로:세로 비율
 
@@ -43,8 +63,22 @@ class _RectCropScreenState extends State<RectCropScreen> {
   void initState() {
     super.initState();
     decodeImageFromList(widget.image).then((img) {
-      if (mounted) setState(() => _px = Size(img.width.toDouble(), img.height.toDouble()));
+      if (!mounted) {
+        img.dispose();
+        return;
+      }
+      setState(() {
+        _px = Size(img.width.toDouble(), img.height.toDouble());
+        _ui = widget.mosaic ? img : null;
+      });
+      if (!widget.mosaic) img.dispose();
     });
+  }
+
+  @override
+  void dispose() {
+    _ui?.dispose();
+    super.dispose();
   }
 
   /// 이미지 안에서 가로:세로가 [ratio]인 가장 큰 영역을 가운데에
@@ -185,12 +219,55 @@ class _RectCropScreenState extends State<RectCropScreen> {
                           height: h,
                           child: Image.memory(widget.image, fit: BoxFit.fill, gaplessPlayback: true),
                         ),
-                        Positioned.fill(child: CustomPaint(painter: _CropPainter(rect, grips, _grip))),
+                        Positioned.fill(
+                            child: CustomPaint(
+                                painter: _CropPainter(rect, grips, _grip,
+                                    preview: widget.mosaic && _ui != null
+                                        ? _MosaicPreview(_ui!, Rect.fromLTWH(ox, oy, w, h), _r, _mo.level, _mo.blur)
+                                        : null))),
                       ]),
                     );
                   }),
           ),
         ),
+        if (widget.mosaic)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+            child: Column(children: [
+              Row(children: [
+                const Text('세기', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                Expanded(
+                  child: Slider(
+                    value: _mo.level.toDouble(),
+                    min: 1,
+                    max: kMosaicLevels.toDouble(),
+                    divisions: kMosaicLevels - 1,
+                    label: const ['아주 약하게', '약하게', '보통', '강하게', '아주 강하게'][_mo.level - 1],
+                    onChanged: (v) => setState(() => _mo.level = v.round()),
+                  ),
+                ),
+                SizedBox(
+                  width: 52,
+                  child: Text(const ['약', '약+', '중', '강', '최강'][_mo.level - 1],
+                      textAlign: TextAlign.right,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+                ),
+              ]),
+              SegmentedButton<bool>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(value: false, icon: Icon(Icons.grid_view_rounded), label: Text('블록')),
+                  ButtonSegment(value: true, icon: Icon(Icons.blur_on_rounded), label: Text('흐리게')),
+                ],
+                selected: {_mo.blur},
+                onSelectionChanged: (v) => setState(() => _mo.blur = v.first),
+              ),
+              const SizedBox(height: 4),
+              const Text('영역 안에 결과가 바로 보여요. 글자가 읽히면 세기를 올리세요',
+                  style: TextStyle(color: Colors.white54, fontSize: 12)),
+            ]),
+          )
+        else
         // 비율 바로가기
         SizedBox(
           height: 44,
@@ -243,15 +320,54 @@ class _RectCropScreenState extends State<RectCropScreen> {
   }
 }
 
+/// 모자이크 미리보기: 사진 [img] 가 화면의 [dst] 에 놓여 있고, [r](0~1 비율) 영역에 효과를 미리 그린다.
+class _MosaicPreview {
+  _MosaicPreview(this.img, this.dst, this.r, this.level, this.blur);
+
+  final ui.Image img;
+  final Rect dst;
+  final Rect r;
+  final int level;
+  final bool blur;
+
+  void paint(Canvas canvas, Rect rect) {
+    final iw = img.width.toDouble(), ih = img.height.toDouble();
+    final src = Rect.fromLTRB(r.left * iw, r.top * ih, r.right * iw, r.bottom * ih);
+    final wpx = math.max(1, src.width.round()), hpx = math.max(1, src.height.round());
+    final b = mosaicBlockSize(wpx, hpx, level);
+    canvas.save();
+    canvas.clipRect(rect);
+    if (blur) {
+      // 흐림 크기는 사진 픽셀 기준 블록 크기에 맞추고, 화면 배율을 곱한다
+      final sigma = math.max(1.0, b * 0.15 * dst.width / iw);
+      canvas.saveLayer(rect, Paint()..imageFilter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.clamp));
+      canvas.drawImageRect(img, src, rect, Paint()..filterQuality = FilterQuality.low);
+      canvas.restore();
+    } else {
+      final sw = math.max(1, (wpx / b).ceil()), sh = math.max(1, (hpx / b).ceil());
+      final rec = ui.PictureRecorder();
+      Canvas(rec).drawImageRect(img, src, Rect.fromLTWH(0, 0, sw.toDouble(), sh.toDouble()),
+          Paint()..filterQuality = FilterQuality.medium);
+      final small = rec.endRecording().toImageSync(sw, sh);
+      canvas.drawImageRect(small, Rect.fromLTWH(0, 0, sw.toDouble(), sh.toDouble()), rect,
+          Paint()..filterQuality = FilterQuality.none);
+      small.dispose();
+    }
+    canvas.restore();
+  }
+}
+
 class _CropPainter extends CustomPainter {
-  _CropPainter(this.rect, this.grips, this.active);
+  _CropPainter(this.rect, this.grips, this.active, {this.preview});
 
   final Rect rect;
   final Map<_Grip, Offset> grips;
   final _Grip? active;
+  final _MosaicPreview? preview;
 
   @override
   void paint(Canvas canvas, Size size) {
+    preview?.paint(canvas, rect);
     // 바깥은 어둡게
     canvas.drawPath(
       Path.combine(PathOperation.difference, Path()..addRect(Offset.zero & size), Path()..addRect(rect)),

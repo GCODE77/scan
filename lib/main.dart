@@ -10,6 +10,7 @@ import 'doc_search.dart';
 import 'gallery_import.dart' show scanBusy;
 import 'document_screen.dart';
 import 'ocr.dart';
+import 'output_calc.dart' show friendlyIoMessage;
 import 'pre_update_guard.dart';
 import 'save_sheet.dart';
 import 'share_calc.dart';
@@ -49,6 +50,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
 
   /// 비밀폴더 화면이 열려 있는지
   bool _vaultOpen = false;
+  bool _veilUp = false; // 가림막이 떠 있는 동안 true
 
   /// 지금 화면에 올릴 문서: 보통 화면은 잠기지 않은 문서만, 비밀폴더 화면은 잠긴 문서만.
   /// 목록·폴더 칩·태그·문서 수·검색·선택이 모두 여기서 시작하므로 잠긴 문서는 보통 화면 어디에도 나오지 않는다.
@@ -271,6 +273,8 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     }
   }
 
+  bool _shrinking = false;
+
   /// 저장 공간 보기 + 원본 사진 줄이기
   Future<void> _storage() async {
     String mb(int b) => '${(b / 1024 / 1024).toStringAsFixed(1)}MB';
@@ -294,16 +298,30 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       ),
     );
     if (go != true || !mounted) return;
+    if (_shrinking) return; // 연타로 같은 파일을 동시에 줄이지 않는다
+    _shrinking = true;
     final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(const SnackBar(content: Text('원본 사진을 줄이는 중…')));
     var saved = 0;
-    for (final d in List.of(_all ?? <ScanDoc>[])) {
-      saved += await Store.shrinkOriginals(d);
+    String? fail;
+    try {
+      final list = List.of(_all ?? <ScanDoc>[]);
+      for (var i = 0; i < list.length; i++) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(
+              duration: const Duration(minutes: 1), content: Text('원본 사진을 줄이는 중… (${i + 1}/${list.length})')));
+        saved += await Store.shrinkOriginals(list[i]);
+      }
+    } catch (e) {
+      debugPrint('원본 줄이기 실패: $e');
+      fail = friendlyIoMessage(e, action: '원본 줄이기를 완료');
+    } finally {
+      _shrinking = false;
     }
     messenger
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('${mb(saved)}를 아꼈습니다')));
-    _refresh();
+      ..showSnackBar(SnackBar(content: Text(fail ?? '${mb(saved)}를 아꼈습니다')));
+    if (mounted) _refresh();
   }
 
   /// 선택 모드 (여러 문서 골라서 삭제)
@@ -408,7 +426,17 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused && _vaultOpen && !VaultAuth.busy && !VaultAuth.inExternal) {
-      _closeVault(keepFlag: true);
+      if (_veilUp) return;
+      if (Navigator.of(context).canPop()) {
+        // 카메라·편집·문서 화면이 올라와 있으면 닫지 않고 가림막만 씌운다 (찍은 사진·편집 내용을 잃지 않는다)
+        _veilUp = true;
+        Navigator.of(context)
+            .push<void>(PageRouteBuilder<void>(
+                opaque: true, pageBuilder: (_, _, _) => const _VaultVeil(), transitionDuration: Duration.zero))
+            .whenComplete(() => _veilUp = false);
+      } else {
+        _closeVault(keepFlag: true);
+      }
     } else if (state == AppLifecycleState.resumed && !_vaultOpen) {
       VaultAuth.setSecure(false);
     }
@@ -429,9 +457,17 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     _shareChannel.setMethodCallHandler(_onShared);
     // 첫 실행이면 저장 전에 문서 사본부터 만든다 (끝난 뒤에 목록을 읽는다)
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await PreUpdateGuard.run(context);
+      try {
+        await PreUpdateGuard.run(context);
+      } catch (e) {
+        debugPrint('첫 실행 보호 복사 실패: $e');
+      }
       if (!mounted) return;
-      await _refresh();
+      try {
+        await _refresh();
+      } catch (e) {
+        debugPrint('목록 읽기 실패: $e');
+      }
       if (!mounted) return;
       // 다른 앱의 공유하기로 켜졌으면 받은 사진으로 새 문서를 연다 (업데이트 확인보다 먼저)
       _shareReady = true;
@@ -464,13 +500,14 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       return;
     }
     scanBusy = true; // 새 문서 화면이 올라와 scanPaths 가 시작되면 그쪽이 이어받아 끝에 내린다
+    // 그 전에 화면이 닫혀도(뒤로가기·잠금) 영영 걸려 있지 않게, 열기가 끝나면 반드시 내린다
     _open(
         Store.newDoc()
           ..folder = _vaultOpen ? null : _folder
           ..locked = false,
         scanFirst: true,
         gallery: true,
-        sharedPaths: paths);
+        sharedPaths: paths).whenComplete(() => scanBusy = false);
   }
 
   Future<void> _refresh() async {
@@ -549,9 +586,17 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     );
     if (!mounted) return;
     if (action == 'share') {
-      await Store.load(doc);
-      if (mounted) await shareDocument(context, doc.pages, doc.name);
-      doc.pages = [];
+      try {
+        await Store.load(doc);
+        if (mounted) await shareDocument(context, doc.pages, doc.name, ocrLang: doc.ocrLang);
+      } catch (e) {
+        debugPrint('목록 공유 실패: $e');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyIoMessage(e, action: '공유'))));
+        }
+      } finally {
+        doc.pages = [];
+      }
       return;
     }
     if (action == 'vault') {
@@ -1087,4 +1132,76 @@ class _Empty extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 비밀폴더가 열린 채 배경으로 갔다 돌아왔을 때, 카메라·편집·문서 화면을 닫지 않고 위에 씌우는 가림막.
+/// 본인 확인을 통과해야 걷힌다(찍은 사진·편집 중인 내용은 그대로 남는다).
+class _VaultVeil extends StatefulWidget {
+  const _VaultVeil();
+
+  @override
+  State<_VaultVeil> createState() => _VaultVeilState();
+}
+
+class _VaultVeilState extends State<_VaultVeil> with WidgetsBindingObserver {
+  bool _tried = false;
+  bool _asking = false;
+  String? _msg;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed && !_tried) _unlock();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 돌아오면 한 번만 자동으로 확인 창을 띄운다 (실패하면 버튼으로 다시)
+    if (state == AppLifecycleState.resumed && !_tried) _unlock();
+  }
+
+  Future<void> _unlock() async {
+    if (_asking) return;
+    _tried = true;
+    _asking = true;
+    final (ok, msg) = await VaultAuth.authenticate();
+    _asking = false;
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop();
+    } else {
+      setState(() => _msg = msg);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+        canPop: false,
+        child: Scaffold(
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.lock_outline_rounded, size: 48),
+                const SizedBox(height: 16),
+                const Text('비밀폴더가 잠겼어요', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 8),
+                Text(_msg ?? '하던 작업은 그대로 있습니다. 본인 확인을 하면 이어서 할 수 있어요.',
+                    textAlign: TextAlign.center, style: const TextStyle(height: 1.5)),
+                const SizedBox(height: 20),
+                FilledButton(onPressed: _unlock, child: const Text('본인 확인')),
+              ]),
+            ),
+          ),
+        ),
+      );
 }

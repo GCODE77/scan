@@ -1,0 +1,7 @@
+name: erase_test
+description: 북스캔 지우개 마스크 계산 시험 (Flutter 없이 dart test)
+publish_to: none
+environment:
+  sdk: ^3.0.0
+dev_dependencies:
+  test: ^1.25.0

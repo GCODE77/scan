@@ -5,6 +5,7 @@ import 'doc_notes_screen.dart';
 import 'gallery_import.dart';
 import 'editor_screen.dart';
 import 'ocr.dart';
+import 'output_calc.dart' show friendlyIoMessage;
 import 'pages.dart';
 import 'save_sheet.dart';
 import 'storage.dart';
@@ -168,6 +169,7 @@ class _DocumentScreenState extends State<DocumentScreen> {
       });
 
   Future<void> _save() async {
+    if (_busy) return;
     final messenger = ScaffoldMessenger.of(context);
     final res = await showSaveSheet(context, _pages, _selected, widget.doc.name, docMemo: widget.doc.memo);
     if (res == null) return;
@@ -200,8 +202,11 @@ class _DocumentScreenState extends State<DocumentScreen> {
         ])));
       }
     } catch (e) {
+      debugPrint('저장 실패: $e');
       messenger.showSnackBar(SnackBar(
-          content: Text(target == SaveTarget.print ? '인쇄를 준비하지 못했어요. 다시 시도해 주세요.' : '저장 실패: $e')));
+          content: Text(target == SaveTarget.print
+              ? friendlyIoMessage(e, action: '인쇄를 준비')
+              : friendlyIoMessage(e, action: '저장'))));
     } finally {
       if (mounted) {
         setState(() {
@@ -256,7 +261,9 @@ class _DocumentScreenState extends State<DocumentScreen> {
             IconButton(
               tooltip: '공유하기',
               icon: const Icon(Icons.share_rounded),
-              onPressed: _busy ? null : () => shareDocument(context, _pages, widget.doc.name),
+              onPressed: _busy
+                  ? null
+                  : () => shareDocument(context, _pages, widget.doc.name, ocrLang: widget.doc.ocrLang),
             ),
           if (!selecting && _pages.isNotEmpty)
             IconButton(
