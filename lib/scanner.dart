@@ -7,6 +7,7 @@ import 'package:opencv_dart/opencv_dart.dart' as cv;
 
 import 'annotation_geom.dart';
 import 'edit_calc.dart';
+import 'edge_snap_calc.dart';
 
 /// 페이지 윤곽. 위·아래 가장자리를 각각 조절점 5개(왼쪽 끝 → 오른쪽 끝)로 표현한다.
 /// 양면(spread) 모드에서는 가운데 점(인덱스 [kMid])이 책 가운데 접히는 선(제본선)이다.
@@ -1716,11 +1717,11 @@ double _labDist(List<double> a, List<double> b) {
 /// → 붙은 점들. 확실하지 않으면 그대로 둔다.
 ///
 /// 종이와 바닥의 경계는 밝기보다 '색'이 더 뚜렷할 때가 많아 Lab 색차로 찾는다.
-/// 본문 글자 줄·접힌 선은 경계 뒤에 종이가 다시 나오므로 걸러내고(경계 뒤가 계속 다른 색이어야 함),
-/// 남은 경계 중 가장 바깥쪽의 뚜렷한 것을 고른다. 마지막으로 점들이 한 직선(기울기 허용)에 놓이도록
-/// RANSAC으로 튄 점을 버린다.
-Future<List<Offset>> snapEdgePoints((Uint8List, List<Offset>, int, List<Offset>) args) async {
-  final (jpg, quad, edge, pts) = args;
+/// 본문 글자 줄·접힌 선은 경계 뒤에 종이가 다시 나오므로 걸러낸다(경계 뒤가 계속 다른 색이어야 함).
+/// 변은 양 끝 [ends](없으면 그 변의 두 모서리)을 지나는 휨 하나로만 맞추고, 사용자가 놓은 곳에서
+/// 가장 가까운 뚜렷한 경계를 고른다. 휨이 작으면 곧은 선으로 둔다 (v4, tools/snap_edge_v4.py).
+Future<List<Offset>> snapEdgePoints((Uint8List, List<Offset>, int, List<Offset>, (Offset, Offset)?) args) async {
+  final (jpg, quad, edge, pts, ends) = args;
   if (pts.isEmpty) return pts;
   final img = cv.imdecode(jpg, cv.IMREAD_COLOR);
   if (img.isEmpty) return pts;
@@ -1759,7 +1760,7 @@ Future<List<Offset>> snapEdgePoints((Uint8List, List<Offset>, int, List<Offset>)
   }
 
   // 점마다 바깥쪽(+)으로 갈수록 종이 색에서 멀어지는 경계 후보를 찾는다
-  final offs = <double?>[];
+  final cands2 = <List<(double, double)>>[];
   for (final p0 in pts) {
     final p = p0 * g.s;
     // 변과 나란한 -10·0·+10 지점의 평균 (잡티·글자 한 획에 덜 흔들리게)
@@ -1794,134 +1795,42 @@ Future<List<Offset>> snapEdgePoints((Uint8List, List<Offset>, int, List<Offset>)
         if (cands.every((c) => (c.$1 - o).abs() > 6 || s >= c.$2)) (o, s),
     ];
     if (loc.isEmpty) {
-      offs.add(null);
+      cands2.add(const []);
       continue;
     }
     final smax = loc.map((c) => c.$2).reduce(math.max);
-    // 뚜렷한 경계 중 가장 바깥쪽 (글자 줄은 종이 안쪽에 있다)
-    offs.add(loc.where((c) => c.$2 >= 0.45 * smax).map((c) => c.$1).reduce(math.max).toDouble());
+    // 뚜렷한 경계 후보를 모두 남긴다 (하나만 고르면 점마다 다른 선에 붙어 변이 꺾인다)
+    cands2.add([
+      for (final (o, s) in loc)
+        if (s >= 0.45 * smax) (o.toDouble(), s),
+    ]);
   }
 
-  final nPts = pts.length;
-  final xs = <double>[], vs = <double>[];
-  for (var i = 0; i < nPts; i++) {
-    final o = offs[i];
-    if (o != null) {
-      xs.add(nPts == 1 ? 0.5 : i / (nPts - 1));
-      vs.add(o);
-    }
+  // 변은 양 끝(모서리)을 지나는 휨 하나로만 맞춘다 (edge_snap_calc.chooseBow)
+  final ea = (ends?.$1 ?? quad[edge]) * g.s, eb = (ends?.$2 ?? quad[(edge + 1) % 4]) * g.s;
+  final ed = eb - ea, el2 = ed.dx * ed.dx + ed.dy * ed.dy;
+  if (el2 < 100) return pts;
+  final ts = <double>[], devs = <double>[];
+  for (final p0 in pts) {
+    final p = p0 * g.s;
+    final t = (((p - ea).dx * ed.dx + (p - ea).dy * ed.dy) / el2).clamp(0.0, 1.0);
+    final r = p - (ea + ed * t);
+    ts.add(t);
+    devs.add(r.dx * n.dx + r.dy * n.dy);
   }
-  if (xs.length < nPts * 0.6) return pts;
-
-  // 점들을 한 줄로 모으는 모델을 고른다. 튄 점(글자 줄 등)은 RANSAC으로 버린다.
-  double Function(double)? fit;
-
-  // 1) 곡선(이차): 점이 4개 이상이고 거의 모두(4/5)가 6px 안에서 한 포물선에 놓이며, 그 휨이
-  //    종이 변이 휠 수 있는 한계(변 길이의 8%) 안일 때만 쓴다 (휜 변)
-  final tolQ = math.max(5.0, band * 0.06);
-  if (xs.length >= 4) {
-    var bestIn = <int>[];
-    List<double>? bestC;
-    for (var i = 0; i < xs.length; i++) {
-      for (var j = i + 1; j < xs.length; j++) {
-        for (var k = j + 1; k < xs.length; k++) {
-          final x1 = xs[i], x2 = xs[j], x3 = xs[k];
-          final d1 = (x1 - x2) * (x1 - x3), d2 = (x2 - x1) * (x2 - x3), d3 = (x3 - x1) * (x3 - x2);
-          final c = [
-            vs[i] / d1 + vs[j] / d2 + vs[k] / d3,
-            -(vs[i] * (x2 + x3) / d1 + vs[j] * (x1 + x3) / d2 + vs[k] * (x1 + x2) / d3),
-            vs[i] * x2 * x3 / d1 + vs[j] * x1 * x3 / d2 + vs[k] * x1 * x2 / d3,
-          ];
-          double v(double x) => (c[0] * x + c[1]) * x + c[2];
-          if ((v(0.5) - (v(0) + v(1)) / 2).abs() > 0.08 * len) continue;
-          final inl = [
-            for (var t = 0; t < xs.length; t++)
-              if ((vs[t] - v(xs[t])).abs() <= tolQ) t,
-          ];
-          if (inl.length > bestIn.length) {
-            bestIn = inl;
-            bestC = c;
-          }
-        }
-      }
-    }
-    if (bestC != null && bestIn.length >= math.max(4, (nPts * 0.8).ceil())) {
-      // 맞는 점들로 최소제곱 이차식을 다시 맞춘다 (정규방정식 3×3)
-      final m = List.generate(3, (_) => List<double>.filled(4, 0));
-      for (final i in bestIn) {
-        final x = xs[i], row = [x * x, x, 1.0];
-        for (var r = 0; r < 3; r++) {
-          for (var c2 = 0; c2 < 3; c2++) {
-            m[r][c2] += row[r] * row[c2];
-          }
-          m[r][3] += row[r] * vs[i];
-        }
-      }
-      var ok = true;
-      for (var col = 0; col < 3 && ok; col++) {
-        var piv = col;
-        for (var r = col + 1; r < 3; r++) {
-          if (m[r][col].abs() > m[piv][col].abs()) piv = r;
-        }
-        if (m[piv][col].abs() < 1e-9) {
-          ok = false;
-          break;
-        }
-        final tmp = m[col];
-        m[col] = m[piv];
-        m[piv] = tmp;
-        for (var r = 0; r < 3; r++) {
-          if (r == col) continue;
-          final f = m[r][col] / m[col][col];
-          for (var c2 = col; c2 < 4; c2++) {
-            m[r][c2] -= f * m[col][c2];
-          }
-        }
-      }
-      if (ok) {
-        final c = [m[0][3] / m[0][0], m[1][3] / m[1][1], m[2][3] / m[2][2]];
-        fit = (x) => (c[0] * x + c[1]) * x + c[2];
-      }
-    }
+  // 지금 휨: 가운데에 가장 가까운 점 기준
+  var im = 0;
+  for (var i = 1; i < ts.length; i++) {
+    if (ts[i] * (1 - ts[i]) > ts[im] * (1 - ts[im])) im = i;
   }
-
-  // 2) 직선(기울기 허용, 점이 3개 이하면 상수): 가장 많은 점이 맞는 것
-  if (fit == null) {
-    final tol = math.max(7.0, band * 0.12);
-    final k2 = xs.length >= 4;
-    var bestIn = <int>[];
-    for (var i = 0; i < xs.length; i++) {
-      for (var j = k2 ? i + 1 : i; j < (k2 ? xs.length : i + 1); j++) {
-        final slope = k2 ? (vs[j] - vs[i]) / (xs[j] - xs[i]) : 0.0;
-        final inl = [
-          for (var t = 0; t < xs.length; t++)
-            if ((vs[t] - (vs[i] + slope * (xs[t] - xs[i]))).abs() <= tol) t,
-        ];
-        if (inl.length > bestIn.length) bestIn = inl;
-      }
-    }
-    if (bestIn.length < math.max(2, (nPts * 0.5).ceil())) return pts; // 일관된 경계가 없으면 손대지 않는다
-    if (k2 && bestIn.length >= 3) {
-      final mx = bestIn.map((i) => xs[i]).reduce((a, b) => a + b) / bestIn.length;
-      final my = bestIn.map((i) => vs[i]).reduce((a, b) => a + b) / bestIn.length;
-      var sxy = 0.0, sxx = 0.0;
-      for (final i in bestIn) {
-        sxy += (xs[i] - mx) * (vs[i] - my);
-        sxx += (xs[i] - mx) * (xs[i] - mx);
-      }
-      final slope = sxx == 0 ? 0.0 : sxy / sxx;
-      final icpt = my - slope * mx;
-      fit = (x) => icpt + slope * x;
-    } else {
-      final sorted = [for (final i in bestIn) vs[i]]..sort();
-      final med = sorted[sorted.length ~/ 2];
-      fit = (x) => med;
-    }
-  }
-
-  final f = fit;
+  final km = math.max(4 * ts[im] * (1 - ts[im]), 1e-6);
+  final cu = devs[im] / km;
+  final el = math.sqrt(el2);
+  final c = chooseBow(devs, ts, cands2, cu, math.max(10.0, diag * 0.04), math.max(5.0, band * 0.08),
+      math.max(4.0, el * 0.012), 0.08 * el);
+  if (c == null) return pts; // 일관된 경계가 없으면 손대지 않는다
   return [
-    for (var i = 0; i < nPts; i++) pts[i] + n * (f(nPts == 1 ? 0.5 : i / (nPts - 1)) / g.s),
+    for (var i = 0; i < pts.length; i++) pts[i] + n * ((c * 4 * ts[i] * (1 - ts[i]) - devs[i]) / g.s),
   ];
 }
 

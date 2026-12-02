@@ -52,6 +52,24 @@ class _CropScreenState extends State<CropScreen> {
   /// 자석 켜기/끄기 (앱을 켜 있는 동안 기억)
   static bool _magnetOn = true;
 
+  /// 자석이 윤곽을 옮기기 전 모양 ('자석 전으로' 버튼). 다음에 점을 잡으면 지운다.
+  PageShape? _beforeMagnet;
+
+  /// 두 윤곽이 눈에 띄게(1px 넘게) 다른가
+  static bool _differs(PageShape a, PageShape b) {
+    bool far(Offset p, Offset q) => (p - q).distance > 1;
+    for (var i = 0; i < kPts; i++) {
+      if (far(a.top[i], b.top[i]) || far(a.bottom[i], b.bottom[i])) return true;
+    }
+    return far(a.leftBow, b.leftBow) || far(a.rightBow, b.rightBow);
+  }
+
+  /// 자석이 끝난 뒤 실제로 움직였으면 되돌릴 수 있게 기억한다
+  void _rememberBefore(PageShape before) {
+    if (!mounted || _dragging != null || !_differs(before, _shape)) return;
+    setState(() => _beforeMagnet = before);
+  }
+
   /// 끌기 시작한 위치 (원래 자리로 되끌려가지 않게)
   Offset? _dragFrom;
 
@@ -103,6 +121,12 @@ class _CropScreenState extends State<CropScreen> {
   /// 손잡이를 놓은 뒤 자석: 모서리는 종이 모서리에, 변은 종이 경계를 따라 붙는다.
   Future<void> _afterDrop(int handle) async {
     if (!_magnetOn) return;
+    final before = _shape.copy();
+    await _afterDropSnap(handle);
+    _rememberBefore(before);
+  }
+
+  Future<void> _afterDropSnap(int handle) async {
     await _snap(handle);
     final corner = _cornerOf[handle];
     if (corner != null) {
@@ -125,39 +149,44 @@ class _CropScreenState extends State<CropScreen> {
     final seq = ++_snapSeq;
     final spread = _shape.spread; // 계산하는 동안 양면/한 장이 바뀌면 점 개수가 달라진다
     final quad = [_shape.top.first, _shape.top.last, _shape.bottom.last, _shape.bottom.first];
-    // 변 위의 점들: 위·아래는 조절점(모서리·제본선 제외), 좌우는 곡선 위 세 지점
-    List<Offset> pointsOf(int e) {
-      switch (e) {
-        case 0:
-          return [for (var k = 1; k < kPts - 1; k++) if (!(_shape.spread && k == kMid)) _shape.top[k]];
-        case 2:
-          return [for (var k = 1; k < kPts - 1; k++) if (!(_shape.spread && k == kMid)) _shape.bottom[k]];
-        default:
-          final side = _shape.sideCurve(left: e == 3, n: 4);
-          return [side[1], side[2], side[3]];
+    // 변 위의 점들과 그 점들이 기댈 양 끝. 위·아래는 조절점(모서리 제외), 양면이면 제본선을 끝으로 두 구간,
+    // 좌우는 곡선 위 세 지점. 자석은 양 끝을 지나는 휨 하나로만 맞추므로 모서리와 어긋난 곡선이 생기지 않는다.
+    final jobs = <(int, int, int, (Offset, Offset)?)>[]; // (변, 첫 조절점, 끝 조절점(제외), 양 끝)
+    for (final e in edges) {
+      if (e == 0 || e == 2) {
+        final line = e == 0 ? _shape.top : _shape.bottom;
+        if (_shape.spread) {
+          jobs.add((e, 1, kMid, (line.first, line[kMid])));
+          jobs.add((e, kMid + 1, kPts - 1, (line[kMid], line.last)));
+        } else {
+          jobs.add((e, 1, kPts - 1, null));
+        }
+      } else {
+        jobs.add((e, 0, 0, null));
       }
+    }
+    List<Offset> pointsOf((int, int, int, (Offset, Offset)?) j) {
+      final (e, from, to, _) = j;
+      if (e == 0) return _shape.top.sublist(from, to);
+      if (e == 2) return _shape.bottom.sublist(from, to);
+      final side = _shape.sideCurve(left: e == 3, n: 4);
+      return [side[1], side[2], side[3]];
     }
 
     final results = await Future.wait([
-      for (final e in edges) compute(snapEdgePoints, (_jpg, quad, e, pointsOf(e))),
+      for (final j in jobs) compute(snapEdgePoints, (_jpg, quad, j.$1, pointsOf(j), j.$4)),
     ]);
     if (!mounted || seq != _snapSeq || _dragging != null || _shape.spread != spread) return;
     setState(() {
-      var i = 0;
-      for (final e in edges) {
-        final r = results[i++];
+      for (var i = 0; i < jobs.length; i++) {
+        final (e, from, to, _) = jobs[i];
+        final r = results[i];
         switch (e) {
           case 0:
-            var j = 0;
-            for (var k = 1; k < kPts - 1; k++) {
-              if (_shape.spread && k == kMid) continue;
-              _shape.top[k] = r[j++];
-            }
           case 2:
-            var j = 0;
-            for (var k = 1; k < kPts - 1; k++) {
-              if (_shape.spread && k == kMid) continue;
-              _shape.bottom[k] = r[j++];
+            final line = e == 0 ? _shape.top : _shape.bottom;
+            for (var k = from; k < to; k++) {
+              line[k] = r[k - from];
             }
           default:
             // 붙은 세 점으로 휨(가운데가 곧은 선에서 벗어난 정도)을 다시 구한다
@@ -179,6 +208,8 @@ class _CropScreenState extends State<CropScreen> {
   /// 네 모서리를 한꺼번에 종이 모서리에 붙인다 (자동 인식 버튼)
   Future<void> _snapAll() async {
     final seq = ++_snapSeq;
+    if (!_magnetOn) return; // 자석을 끄면 자동 인식 윤곽을 그대로 둔다
+    final before = _shape.copy();
     final quad = [_shape.top.first, _shape.top.last, _shape.bottom.last, _shape.bottom.first];
     final res = await compute(snapCorners, (_jpg, quad, [0, 1, 2, 3]));
     if (!mounted || seq != _snapSeq || _dragging != null || res.isEmpty) return;
@@ -190,6 +221,7 @@ class _CropScreenState extends State<CropScreen> {
       }
     });
     await _snapEdges({0, 1, 2, 3});
+    _rememberBefore(before);
   }
 
   /// 점 하나를 옮기면 그 변 전체를 자연스럽게 다시 그린다.
@@ -248,6 +280,7 @@ class _CropScreenState extends State<CropScreen> {
   /// 굴곡을 없애고 네 모서리 사이를 곧은 선으로
   void _straighten() => setState(() {
         _snapSeq++;
+        _beforeMagnet = null;
         _shape = PageShape.quad(
             [_shape.top.first, _shape.top.last, _shape.bottom.last, _shape.bottom.first], _shape.spread);
       });
@@ -323,7 +356,10 @@ class _CropScreenState extends State<CropScreen> {
                       }
                     }
                     if (best != null && (handles[best] - e.localFocalPoint).distance < 56) {
-                      setState(() => _dragging = best);
+                      setState(() {
+                        _dragging = best;
+                        _beforeMagnet = null;
+                      });
                       _dragFrom = _point(best);
                       _grabPoint = _point(best);
                     }
@@ -386,6 +422,20 @@ class _CropScreenState extends State<CropScreen> {
                     if (_dragging != null)
                       _Magnifier(
                           image: _jpg, d: d, at: _point(_dragging!), screen: handles[_dragging!], box: box),
+                    if (_beforeMagnet != null && _dragging == null)
+                      Positioned(
+                        top: 4,
+                        left: 4,
+                        child: ActionChip(
+                          avatar: const Icon(Icons.undo_rounded, size: 18),
+                          label: const Text('자석 전으로'),
+                          onPressed: () => setState(() {
+                            _snapSeq++; // 진행 중이던 자석 결과가 덮지 않게
+                            _shape = _beforeMagnet!;
+                            _beforeMagnet = null;
+                          }),
+                        ),
+                      ),
                     if (_zoom > 1.01)
                       Positioned(
                         top: 4,
@@ -413,7 +463,10 @@ class _CropScreenState extends State<CropScreen> {
                 icon: Icons.auto_fix_high_rounded,
                 label: '자동 인식',
                 onTap: () {
-                  setState(() => _shape = d.shape.copy());
+                  setState(() {
+                    _beforeMagnet = null;
+                    _shape = d.shape.copy();
+                  });
                   _snapAll();
                 },
               ),
@@ -422,6 +475,7 @@ class _CropScreenState extends State<CropScreen> {
                 label: '사진 전체',
                 onTap: () => setState(() {
                   _snapSeq++; // 진행 중이던 자석 결과가 새 윤곽을 덮지 않게
+                  _beforeMagnet = null;
                   _shape = PageShape.quad([
                     Offset.zero,
                     Offset(d.width.toDouble(), 0),
@@ -437,6 +491,7 @@ class _CropScreenState extends State<CropScreen> {
                 active: _shape.spread,
                 onTap: () => setState(() {
                   _snapSeq++;
+                  _beforeMagnet = null;
                   _shape = _shape.copy(spread: !_shape.spread);
                 }),
               ),
