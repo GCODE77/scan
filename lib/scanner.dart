@@ -7,6 +7,7 @@ import 'package:opencv_dart/opencv_dart.dart' as cv;
 
 import 'annotation_geom.dart';
 import 'edit_calc.dart';
+import 'corner_snap_calc.dart';
 import 'edge_snap_calc.dart';
 
 /// 페이지 윤곽. 위·아래 가장자리를 각각 조절점 5개(왼쪽 끝 → 오른쪽 끝)로 표현한다.
@@ -1149,28 +1150,37 @@ Future<Map<int, Offset>> snapCorners((Uint8List, List<Offset>, List<int>) args) 
   return out;
 }
 
-/// 세 가지 방법으로 모서리 후보를 찾아 '투표'한다.
-/// 1) L자: 곧은 선분 두 개가 실제로 꺾여 만나는 점 (색과 무관, 가장 정밀)
-/// 2) 종이 색 경계  3) 흰 종이 경계
-/// 두 방법 이상이 같은 자리를 가리키면 그 자리, 갈리면 종이 색 → L자 → 흰 종이 순서.
+/// 세 가지 방법으로 모서리 후보를 찾고, 판단은 corner_snap_calc.dart 의 chooseCorner 에 맡긴다.
+/// 1) L자: 곧은 선분 두 개의 끝이 실제로 만나는 점 (표 안쪽 칸 줄의 +·T 교차는 버림)
+/// 2) 종이 색 경계 두 변의 교점  3) 흰 종이 경계 두 변의 교점
+/// 놓은 점에서 대각선 6% 안, 두 변 방향이 지금 윤곽과 8도 안, 두 방법 이상이 같은 자리를 가리킬 때만 붙는다.
+/// 확신이 낮으면 null (움직이지 않는다).
 Offset? _snapOne(_Grad g, List<Offset> q, int idx) {
-  final pl = _snapL(g, q, idx);
-  final pc = _snapBy(g, q, idx, byColor: true);
-  final pe = _snapBy(g, q, idx, byColor: false);
-  final cands = [?pl, ?pc, ?pe];
-  for (var i = 0; i < cands.length; i++) {
-    for (var j = 0; j < cands.length; j++) {
-      if (i != j && (cands[i] - cands[j]).distance < 8) return cands[i];
-    }
+  final diag = ((q[2] - q[0]).distance + (q[3] - q[1]).distance) / 2;
+  final maxMove = diag * 0.06;
+  final cands = lCorners(_hough(g, q, idx), [for (final p in q) (p.dx, p.dy)], idx, maxMove * 1.5,
+      diag * 0.01 + 3, diag * 0.02 + 3);
+  for (final (src, byColor) in [(1, true), (2, false)]) {
+    final (l1, l2) = _snapByLines(g, q, idx, byColor: byColor);
+    if (l1 == null || l2 == null) continue;
+    final p = _intersect(l1, l2);
+    if (p == null) continue;
+    cands.add((
+      x: p.dx,
+      y: p.dy,
+      a1: math.atan2(l1.$2.dy, l1.$2.dx),
+      a2: math.atan2(l2.$2.dy, l2.$2.dx),
+      score: 0,
+      src: src,
+    ));
   }
-  return pc ?? pl ?? pe;
+  final p = chooseCorner(cands, [for (final p in q) (p.dx, p.dy)], idx, (q[idx].dx, q[idx].dy), maxMove);
+  return p == null ? null : Offset(p.$1, p.$2);
 }
 
-/// L자 모서리: 모서리 주변에서 두 변 방향의 곧은 선분을 찾아, 끝이 실제로 만나는 교점.
-/// 바깥쪽(종이 끝)에 가까운 모서리를 우대한다 (안쪽 색 띠의 모서리에 속지 않게).
-Offset? _snapL(_Grad g, List<Offset> q, int idx) {
+/// 모서리 주변(두 변을 따라 60%까지)에서 곧은 선분들을 찾는다 (x1, y1, x2, y2).
+List<(double, double, double, double)> _hough(_Grad g, List<Offset> q, int idx) {
   final c = q[idx];
-  final center = q.reduce((a, b) => a + b) / 4;
   final diag = ((q[2] - q[0]).distance + (q[3] - q[1]).distance) / 2;
   final r = diag * 0.15;
   final nb = [q[(idx + 3) % 4], q[(idx + 1) % 4]];
@@ -1179,54 +1189,15 @@ Offset? _snapL(_Grad g, List<Offset> q, int idx) {
   final y0 = math.max(0, (area.map((p) => p.dy).reduce(math.min) - r).floor());
   final x1 = math.min(g.w, (area.map((p) => p.dx).reduce(math.max) + r).ceil());
   final y1 = math.min(g.h, (area.map((p) => p.dy).reduce(math.max) + r).ceil());
-  if (x1 - x0 < 10 || y1 - y0 < 10) return null;
+  if (x1 - x0 < 10 || y1 - y0 < 10) return [];
   final roi = g.edges.region(cv.Rect(x0, y0, x1 - x0, y1 - y0)).clone();
   final lm = cv.HoughLinesP(roi, 1, math.pi / 180, 30, minLineLength: diag * 0.06, maxLineGap: 10);
-  if (lm.isEmpty) return null;
+  if (lm.isEmpty) return [];
   final raw = Uint8List.fromList(lm.data).buffer.asInt32List();
-  final segs = <(Offset, Offset)>[
+  return [
     for (var i = 0; i + 3 < raw.length; i += 4)
-      (Offset(raw[i] + x0.toDouble(), raw[i + 1] + y0.toDouble()),
-          Offset(raw[i + 2] + x0.toDouble(), raw[i + 3] + y0.toDouble())),
+      (raw[i] + x0.toDouble(), raw[i + 1] + y0.toDouble(), raw[i + 2] + x0.toDouble(), raw[i + 3] + y0.toDouble()),
   ];
-
-  double segDist(Offset p, Offset a, Offset b) {
-    final ab = b - a, l2 = ab.dx * ab.dx + ab.dy * ab.dy;
-    final t = l2 == 0 ? 0.0 : (((p - a).dx * ab.dx + (p - a).dy * ab.dy) / l2).clamp(0.0, 1.0);
-    return (p - (a + ab * t)).distance;
-  }
-
-  final cands = [<(Offset, Offset)>[], <(Offset, Offset)>[]];
-  for (var e = 0; e < 2; e++) {
-    final d = nb[e] - c;
-    final angE = math.atan2(d.dy, d.dx);
-    for (final (a, b) in segs) {
-      final v = b - a;
-      var da = (math.atan2(v.dy, v.dx) - angE + math.pi / 2) % math.pi - math.pi / 2;
-      if (da.abs() > 18 * math.pi / 180) continue;
-      final mid = (a + b) / 2;
-      if (segDist(mid, c, nb[e]) > r && (mid - c).distance > r * 2) continue;
-      cands[e].add((a, b));
-    }
-  }
-  Offset? best;
-  var bs = double.negativeInfinity;
-  for (final (a1, b1) in cands[0]) {
-    for (final (a2, b2) in cands[1]) {
-      final p = _intersect((a1, b1 - a1), (a2, b2 - a2));
-      if (p == null || (p - c).distance > r) continue;
-      final g1 = segDist(p, a1, b1), g2 = segDist(p, a2, b2);
-      if (g1 > diag * 0.04 || g2 > diag * 0.04) continue; // 끝이 만나야 진짜 모서리
-      final l1 = (b1 - a1).distance, l2 = (b2 - a2).distance;
-      final outward = (p - center).distance - (c - center).distance;
-      final score = math.min(l1, l2) + 0.5 * (l1 + l2) - 2 * (g1 + g2) - 0.6 * (p - c).distance + 1.5 * outward;
-      if (score > bs) {
-        bs = score;
-        best = p;
-      }
-    }
-  }
-  return best;
 }
 
 /// 종이 판정 기준: 값이 '종이다울수록 크게' 나오는 함수와 문턱.
@@ -1278,13 +1249,14 @@ _PaperModel? _paperModel(_Grad g, List<Offset> q, {required bool byColor}) {
 }
 
 /// [byColor]: 종이 자체의 색 기준 (흰색·색 종이 모두). 아니면 '흰 종이' 기준.
-Offset? _snapBy(_Grad g, List<Offset> q, int idx, {required bool byColor}) {
+/// 모서리 [idx]에 닿은 두 변(이전 모서리 쪽, 다음 모서리 쪽)의 종이 테두리 직선 (지나는 점, 방향).
+((Offset, Offset)?, (Offset, Offset)?) _snapByLines(_Grad g, List<Offset> q, int idx, {required bool byColor}) {
   final c = q[idx];
   final center = q.reduce((a, b) => a + b) / 4;
   final diag = ((q[2] - q[0]).distance + (q[3] - q[1]).distance) / 2;
 
   final model = _paperModel(g, q, byColor: byColor);
-  if (model == null) return null;
+  if (model == null) return (null, null);
   final paperness = model.paperness;
   final inT = model.inT, gap = model.gap, minDiff = model.minDiff;
 
@@ -1322,18 +1294,7 @@ Offset? _snapBy(_Grad g, List<Offset> q, int idx, {required bool byColor}) {
     return pts.length < 10 ? null : _fitLine(pts);
   }
 
-  final l1 = edgeNear(q[(idx + 3) % 4]), l2 = edgeNear(q[(idx + 1) % 4]);
-  Offset? p;
-  if (l1 != null && l2 != null) {
-    p = _intersect(l1, l2);
-  } else if (l1 != null || l2 != null) {
-    // 한 변만 찾았으면 그 선 위의 가장 가까운 점으로
-    final (m, dir) = (l1 ?? l2)!;
-    final along = (c - m).dx * dir.dx + (c - m).dy * dir.dy;
-    p = m + dir * along;
-  }
-  if (p == null || (p - c).distance > diag * 0.15) return null;
-  return p;
+  return (edgeNear(q[(idx + 3) % 4]), edgeNear(q[(idx + 1) % 4]));
 }
 
 /// isolate에서 실행된다: 페이지 위에 서명(투명 PNG)들을 얹는다.
