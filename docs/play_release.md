@@ -15,7 +15,7 @@
 
 ## 키 위치 (비밀번호는 여기에 적지 않는다)
 
-* 업로드 keystore: `C:\Users\yg.kim\Documents\프로그램 제작\_비밀\bookscan_upload.jks` (별칭 `upload`, 유효 10000일, PKCS12)
+* 업로드 keystore: `%USERPROFILE%\Documents\프로그램 제작\_비밀\bookscan_upload.jks` (별칭 `upload`, 유효 10000일, PKCS12)
 * 비밀번호와 빌드용 설정 원본: 같은 폴더의 `key.properties.txt`
 * 이 폴더는 저장소 밖이다. 저장소 안에는 keystore 도 비밀번호도 넣지 않는다. `.gitignore` 에 `android/key.properties`, `*.jks`, `*.keystore` 가 들어 있다.
 * 백업 필수: `_비밀` 폴더를 다른 곳(외장 저장장치 등)에도 복사해 둘 것. 플레이 앱 서명(Play App Signing)을 쓰면 업로드 키를 잃어도 구글에 재설정을 요청할 수 있지만, 번거롭다.

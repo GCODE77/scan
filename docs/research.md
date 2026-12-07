@@ -98,7 +98,7 @@
 
 ### 4.3 새 패키지 확인 결과
 
-확인 방법: `C:\Users\yg.kim\AppData\Local\Temp\claude\scan_chk`에서 `flutter pub add --dry-run`(pubspec.yaml 수정 시각 2026-11-09 07:21 그대로) 과 Pub 캐시의 README·소스 읽기. 확인일 2026-11-16.
+확인 방법: `%USERPROFILE%\AppData\Local\Temp\claude\scan_chk`에서 `flutter pub add --dry-run`(pubspec.yaml 수정 시각 2026-11-09 07:21 그대로) 과 Pub 캐시의 README·소스 읽기. 확인일 2026-11-16.
 
 | 패키지 | dry-run 결과 | 확인한 내용 | APK 증가 | 비용 |
 |---|---|---|---|---|
