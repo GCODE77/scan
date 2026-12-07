@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- 구글 플레이판: 앱 안 자체 업데이트를 쓰지 않으므로 앱 설치 권한을 병합 단계에서 뺀다.
+         build.gradle.kts 가 dart-define PLAY=true 일 때만 이 파일을 release 소스셋에 붙인다. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+</manifest>

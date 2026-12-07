@@ -1,9 +1,24 @@
+import java.util.Base64
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// 구글 플레이 빌드 표시: `flutter build appbundle --dart-define=PLAY=true` 는 이 값을 gradle 속성
+// "dart-defines"(base64, 쉼표 구분)로 넘겨 준다. 표시가 없으면 아래 모두 기존(GitHub 배포용 APK) 그대로.
+val isPlayBuild: Boolean = (project.findProperty("dart-defines") as String?)
+    ?.split(",")
+    ?.any { String(Base64.getDecoder().decode(it), Charsets.UTF_8) == "PLAY=true" } == true
+val keyPropsFile = rootProject.file("key.properties")
+val keyProps = Properties()
+if (keyPropsFile.exists()) keyPropsFile.reader(Charsets.UTF_8).use { keyProps.load(it) }
+val usePlayKey = isPlayBuild && keyPropsFile.exists()
+if (isPlayBuild && !keyPropsFile.exists()) {
+    throw GradleException("PLAY=true 빌드에는 android/key.properties(업로드 키 정보)가 필요합니다. docs/play_release.md 참고")
+}
 android {
     namespace = "com.ygkim.book_scan"
     compileSdk = flutter.compileSdkVersion
@@ -39,11 +54,27 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (usePlayKey) {
+            create("playUpload") {
+                storeFile = file(keyProps.getProperty("storeFile"))
+                storePassword = keyProps.getProperty("storePassword")
+                keyAlias = keyProps.getProperty("keyAlias")
+                keyPassword = keyProps.getProperty("keyPassword")
+            }
+        }
+    }
+
+    // 플레이판은 REQUEST_INSTALL_PACKAGES 를 manifest 병합에서 제거한다 (src/play/AndroidManifest.xml)
+    if (isPlayBuild) {
+        sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // 기본(GitHub 배포용 APK)은 debug 키: 이전 릴리스와 서명이 같아야 앱 안 업데이트가 덮어쓰기로 설치된다.
+            // 플레이 빌드(PLAY=true + key.properties)만 업로드 키로 서명한다.
+            signingConfig = if (usePlayKey) signingConfigs.getByName("playUpload") else signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

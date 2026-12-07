@@ -49,3 +49,9 @@ app.*.map.json
 
 # 빌드 결과물 (GitHub Releases로 배포)
 *.apk
+
+# 플레이 업로드 키: 저장소에 넣지 않는다 (키는 저장소 밖 _비밀 폴더)
+android/key.properties
+**/key.properties
+*.jks
+*.keystore

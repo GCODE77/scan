@@ -16,6 +16,7 @@ import 'save_sheet.dart';
 import 'share_calc.dart';
 import 'storage.dart';
 import 'theme.dart';
+import 'play_build.dart';
 import 'updater.dart';
 import 'vault_auth.dart';
 import 'vault_calc.dart';
@@ -478,7 +479,7 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       }
       if (!mounted) return;
       // 새 버전이 GitHub에 올라와 있으면 알려 준다
-      Updater.checkAndPrompt(context);
+      if (selfUpdateEnabled()) Updater.checkAndPrompt(context);
     });
   }
 
@@ -749,31 +750,34 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
                         value: 'lockvault',
                         child: ListTile(leading: Icon(Icons.lock_rounded), title: Text('잠그고 나가기'))),
                   ]
-                : const [
-              PopupMenuItem(
+                : [
+              const PopupMenuItem(
                   value: 'vault',
                   child: ListTile(leading: Icon(Icons.lock_outline_rounded), title: Text('비밀폴더'))),
-              PopupMenuItem(
+              const PopupMenuItem(
                   value: 'storage',
                   child: ListTile(leading: Icon(Icons.sd_storage_rounded), title: Text('저장 공간'))),
-              PopupMenuItem(
+              const PopupMenuItem(
                   value: 'backup',
                   child: ListTile(leading: Icon(Icons.inventory_2_outlined), title: Text('백업 파일 만들기'))),
-              PopupMenuItem(
+              const PopupMenuItem(
                   value: 'restore',
                   child: ListTile(leading: Icon(Icons.settings_backup_restore_rounded), title: Text('백업 가져오기'))),
-              PopupMenuItem(
+              const PopupMenuItem(
                   value: 'ocrlang',
                   child: ListTile(leading: Icon(Icons.translate_rounded), title: Text('OCR 언어 추가'))),
-              PopupMenuItem(
+              const PopupMenuItem(
                   value: 'translang',
                   child: ListTile(leading: Icon(Icons.g_translate_rounded), title: Text('번역 언어'))),
-              PopupMenuItem(
-                  value: 'share',
-                  child: ListTile(leading: Icon(Icons.ios_share_rounded), title: Text('앱 공유하기'))),
+              if (githubShareEnabled())
+                const PopupMenuItem(
+                    value: 'share',
+                    child: ListTile(leading: Icon(Icons.ios_share_rounded), title: Text('앱 공유하기'))),
               PopupMenuItem(
                   value: 'about',
-                  child: ListTile(leading: Icon(Icons.info_outline_rounded), title: Text('앱 정보·업데이트'))),
+                  child: ListTile(
+                      leading: Icon(Icons.info_outline_rounded),
+                      title: Text(selfUpdateEnabled() ? '앱 정보·업데이트' : '앱 정보'))),
             ],
           ),
         ],

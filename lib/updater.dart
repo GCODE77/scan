@@ -2,20 +2,23 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:ota_update/ota_update.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'play_build.dart';
 import 'pre_update_guard.dart';
 import 'theme.dart';
 
 const kCopyright = '© 2026 GLORY KIM. All rights reserved.';
 const _releasesPage = 'https://github.com/GCODE77/scan/releases/latest';
 
-/// 다른 사람에게 알려 줄 앱 받는 곳
-const kAppLink = _releasesPage;
+/// 다른 사람에게 알려 줄 앱 받는 곳. 누르면 최신 APK 가 바로 내려받아진다.
+/// (릴리스에 올리는 파일 이름이 늘 BookScan.apk 여야 이 주소가 맞는다)
+const kAppLink = 'https://github.com/GCODE77/scan/releases/latest/download/BookScan.apk';
 
 /// 새 버전 정보
 class Release {
@@ -35,7 +38,19 @@ class Updater {
   /// 이 앱을 다른 사람에게 소개하고 받을 곳(GitHub 최신 릴리스)을 보낸다. 카카오톡·문자·메일 등 공유 창이 열린다.
   static Future<void> shareApp() async {
     final v = await currentVersion();
+    // 공유 창과 받는 쪽에 앱 아이콘이 보이도록 아이콘 그림을 같이 보낸다. 실패하면 글만 보낸다.
+    final files = <XFile>[];
+    try {
+      final data = await rootBundle.load('assets/icon/icon_full.png');
+      final dir = await getTemporaryDirectory();
+      final f = File('${dir.path}/BookScan_icon.png');
+      await f.writeAsBytes(data.buffer.asUint8List(), flush: true);
+      files.add(XFile(f.path, mimeType: 'image/png'));
+    } catch (e) {
+      debugPrint('아이콘 준비 실패: $e');
+    }
     await SharePlus.instance.share(ShareParams(
+      files: files.isEmpty ? null : files,
       subject: '북스캔 앱 소개',
       text: '북스캔 v$v — 휴대폰으로 책·문서 스캔\n'
           '\n'
@@ -198,19 +213,21 @@ class Updater {
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(d), child: const Text('닫기')),
-          OutlinedButton.icon(
-            icon: const Icon(Icons.ios_share_rounded, size: 20),
-            label: const Text('앱 공유'),
-            onPressed: shareApp,
-          ),
-          FilledButton.icon(
-            icon: const Icon(Icons.system_update_rounded, size: 20),
-            label: const Text('업데이트 확인'),
-            onPressed: () {
-              Navigator.pop(d);
-              checkAndPrompt(context, manual: true);
-            },
-          ),
+          if (githubShareEnabled())
+            OutlinedButton.icon(
+              icon: const Icon(Icons.ios_share_rounded, size: 20),
+              label: const Text('앱 공유'),
+              onPressed: shareApp,
+            ),
+          if (selfUpdateEnabled())
+            FilledButton.icon(
+              icon: const Icon(Icons.system_update_rounded, size: 20),
+              label: const Text('업데이트 확인'),
+              onPressed: () {
+                Navigator.pop(d);
+                checkAndPrompt(context, manual: true);
+              },
+            ),
         ],
       ),
     );
