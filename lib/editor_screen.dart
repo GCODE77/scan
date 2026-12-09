@@ -10,8 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'annotate_screen.dart';
 import 'annotation_geom.dart';
 import 'camera_screen.dart';
-import 'card_parse.dart';
-import 'card_screen.dart';
+import 'card_flow.dart';
 import 'crop_screen.dart';
 import 'edit_calc.dart';
 import 'erase_ops.dart';
@@ -999,56 +998,13 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// 명함을 연락처로: OCR 이 없으면 먼저 돌리고, 여러 장이면 장마다 차례로 확인 화면을 띄운다.
+  /// 명함을 연락처로: 공통 흐름(card_flow.dart). OCR 이 없으면 먼저 읽고, 여러 장이면 이 페이지만/차례로 모두를 묻는다.
   Future<void> _cardToContacts() async {
-    var targets = [_page];
-    if (_pages.length > 1) {
-      final all = await showDialog<bool>(
-        context: context,
-        builder: (d) => AlertDialog(
-          title: const Text('명함을 연락처로'),
-          content: Text('이 페이지만 할까요, 모든 페이지(${_pages.length}장)를 차례로 할까요?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(d), child: const Text('취소')),
-            TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('이 페이지만')),
-            FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('차례로 모두')),
-          ],
-        ),
-      );
-      if (all == null) return;
-      if (all) targets = List.of(_pages);
-    }
-    for (var n = 0; n < targets.length; n++) {
-      final p = targets[n];
-      if (!mounted) return;
-      if (!_pages.contains(p)) continue; // 작업 중에 지워진 페이지
-      if (p.ocr == null) {
-        try {
-          await _work(() async => p.ocr = await Ocr.recognize(p, lang: widget.ocrLang));
-        } catch (e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                content: Text(e is OcrLangMissing
-                    ? '${e.lang.label} 언어를 아직 받지 않았습니다. 보관함 메뉴의 OCR 언어 추가에서 받아 주세요'
-                    : '글자를 읽지 못했습니다. 다시 시도해 주세요')));
-          }
-          return;
-        }
-      }
-      if (!mounted) return;
-      final lines = [
-        for (final l in p.ocr!.lines) CardLine(l.text, l.box.left, l.box.top, l.box.right, l.box.bottom),
-      ];
-      if (lines.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${n + 1}번째 페이지에서 글자를 찾지 못했습니다')));
-        continue;
-      }
-      final r = await Navigator.push<CardResult>(
-        context,
-        MaterialPageRoute(
-            builder: (_) => CardScreen(jpg: p.jpg, lines: lines, position: n + 1, total: targets.length)),
-      );
-      if (r == null || r == CardResult.cancelled) break;
+    setState(() => _busy = true);
+    try {
+      await cardFromPages(context, _pages, current: _index, lang: widget.ocrLang);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -1075,7 +1031,12 @@ class _EditorScreenState extends State<EditorScreen> {
               if (v == 'card') _cardToContacts();
             },
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'card', child: Text('명함을 연락처로')),
+              PopupMenuItem(
+                  value: 'card',
+                  child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.contact_page_outlined),
+                      title: Text('명함으로 연락처에 저장'))),
             ],
           ),
         ],

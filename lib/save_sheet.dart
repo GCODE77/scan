@@ -35,7 +35,8 @@ enum SaveQuality { high, standard, small }
 /// 페이지를 놓는 방식: 기본(페이지마다 한 장), 콜라주(A4 한 장에 여러 페이지), ID 카드(앞·뒤를 실제 크기로)
 enum PageLayout { normal, collage, idCard }
 
-enum SaveTarget { device, gallery, share, print }
+/// card: 파일을 만들지 않고 현재 페이지로 명함 연락처 저장 화면(card_screen)을 연다.
+enum SaveTarget { device, gallery, share, print, card }
 
 const _formatInfo = {
   SaveFormat.pdf: (Icons.picture_as_pdf_rounded, 'PDF', '문서 한 개로'),
@@ -441,14 +442,25 @@ Future<(SaveOptions, SaveTarget)?> showSaveSheet(
                     child: Text('사진은 갤러리에, PDF·TXT는 저장 위치를 물어보고 저장해요',
                         style: TextStyle(color: AppColors.muted, fontSize: 12)),
                   ),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.print_rounded),
-                    label: const Text('인쇄'),
-                    onPressed: () => go(SaveTarget.print),
+                Row(children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.print_rounded),
+                      label: const Text('인쇄'),
+                      onPressed: () => go(SaveTarget.print),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.contact_page_outlined),
+                      label: const FittedBox(child: Text('명함으로 내 폰에 저장')),
+                      // 파일 설정은 쓰지 않으므로 설정 저장 없이 바로 닫는다
+                      onPressed: () => Navigator.pop(sheet, (o, SaveTarget.card)),
+                    ),
+                  ),
+                ]),
                 const SizedBox(height: 10),
                 Row(children: [
                   Expanded(

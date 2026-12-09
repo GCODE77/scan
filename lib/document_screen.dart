@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'camera_screen.dart';
+import 'card_flow.dart';
 import 'doc_notes_screen.dart';
 import 'gallery_import.dart';
 import 'editor_screen.dart';
@@ -174,6 +175,14 @@ class _DocumentScreenState extends State<DocumentScreen> {
     final res = await showSaveSheet(context, _pages, _selected, widget.doc.name, docMemo: widget.doc.memo);
     if (res == null) return;
     final (o, target) = res;
+    if (target == SaveTarget.card) {
+      if (!mounted) return;
+      // 현재 페이지: 고른 페이지가 있으면 그중 첫 장, 없으면 첫 페이지
+      final cur = _selected.isEmpty ? 0 : _pages.indexWhere(_selected.contains);
+      final r = await cardFromPages(context, _pages, current: cur < 0 ? 0 : cur, lang: widget.doc.ocrLang);
+      if (r.ocrChanged) _persist();
+      return;
+    }
     final targets = o.onlySelected && _selected.isNotEmpty
         ? _pages.where(_selected.contains).toList()
         : List.of(_pages);

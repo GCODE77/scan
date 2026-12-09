@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'backup.dart';
+import 'camera_screen.dart';
+import 'card_calc.dart';
+import 'card_flow.dart';
 import 'ocr_lang_screen.dart';
 import 'translate_models_screen.dart';
 import 'doc_search.dart';
@@ -544,6 +547,64 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
     _refresh();
   }
 
+  /// 명함 촬영: 한 장 찍기 → '명함' 태그 문서로 보관 → 바로 연락처 저장 화면.
+  Future<void> _scanCard() async {
+    final pages = await Navigator.push<List<ScanPage>>(
+        context, MaterialPageRoute(builder: (_) => const CameraScreen(cardMode: true)));
+    if (!mounted || pages == null || pages.isEmpty) return;
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final doc = Store.newDoc()
+      ..name = '명함 ${now.year}.${two(now.month)}.${two(now.day)} ${two(now.hour)}:${two(now.minute)}'
+      ..folder = _vaultOpen ? null : _folder
+      ..locked = _vaultOpen
+      ..tags = ['명함']
+      ..pages = [pages.first];
+    try {
+      await Store.save(doc);
+      await _refresh();
+      if (!mounted) return;
+      final p = pages.first;
+      final img = await decodeImageFromList(p.jpg);
+      final cardLike = looksLikeCard(img.width.toDouble(), img.height.toDouble());
+      img.dispose();
+      if (!cardLike && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('명함 모양과 조금 달라 보입니다. 윤곽이 틀렸으면 문서를 열어 편집에서 고쳐 주세요')));
+      }
+      if (!mounted) return;
+      final r = await cardFromPages(context, doc.pages, lang: doc.ocrLang, askAll: false);
+      if (r.ocrChanged) await Store.save(doc); // 읽은 글자를 남겨 검색에 쓰이게
+    } catch (e) {
+      debugPrint('명함 촬영 저장 실패: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyIoMessage(e, action: '명함 저장'))));
+      }
+    } finally {
+      doc.pages = [];
+      _refresh();
+    }
+  }
+
+  /// 보관함의 기존 문서를 명함으로 연락처에 저장. 저장하면 '명함' 태그를 단다.
+  Future<void> _docToCard(ScanDoc doc) async {
+    try {
+      await Store.load(doc);
+      if (!mounted) return;
+      final r = await cardFromPages(context, doc.pages, lang: doc.ocrLang);
+      if (r.ocrChanged) await Store.save(doc);
+      if (r.saved && !hasTag(doc.tags, '명함')) await Store.changeTags(doc, add: ['명함']);
+    } catch (e) {
+      debugPrint('명함 저장 실패: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(friendlyIoMessage(e, action: '명함 저장'))));
+      }
+    } finally {
+      doc.pages = [];
+      _refresh();
+    }
+  }
+
   Future<void> _menu(ScanDoc doc) async {
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -560,6 +621,11 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
               title: const Text('공유하기'),
               subtitle: const Text('카카오톡·메일 등', style: TextStyle(color: AppColors.muted)),
               onTap: () => Navigator.pop(s, 'share')),
+          ListTile(
+              leading: const Icon(Icons.contact_page_outlined),
+              title: const Text('명함으로 연락처에 저장'),
+              subtitle: const Text('이름·전화·메일을 읽어 내 폰 연락처로', style: TextStyle(color: AppColors.muted)),
+              onTap: () => Navigator.pop(s, 'card')),
           ListTile(
               leading: const Icon(Icons.drive_file_move_outline),
               title: Text(doc.folder == null ? '폴더로 이동' : '폴더 바꾸기 (지금: ${doc.folder})'),
@@ -598,6 +664,10 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
       } finally {
         doc.pages = [];
       }
+      return;
+    }
+    if (action == 'card') {
+      await _docToCard(doc);
       return;
     }
     if (action == 'vault') {
@@ -935,7 +1005,25 @@ class _LibraryScreenState extends State<LibraryScreen> with WidgetsBindingObserv
               ..locked = _vaultOpen, scanFirst: true, gallery: true),
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 10),
+        // 명함 촬영: 한 장 찍고 바로 연락처 저장 화면으로
+        Material(
+          color: AppColors.card,
+          shape: const StadiumBorder(side: BorderSide(color: Colors.white24)),
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: _scanCard,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.contact_page_rounded, size: 22),
+                SizedBox(width: 6),
+                Text('명함', style: TextStyle(fontWeight: FontWeight.w600)),
+              ]),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
         GradientButton(
           icon: Icons.document_scanner_rounded,
           label: '스캔 시작',

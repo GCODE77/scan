@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'card_calc.dart';
 import 'ocr.dart';
 import 'scanner.dart';
 import 'theme.dart';
@@ -15,10 +17,13 @@ import 'vault_auth.dart';
 /// 연속 촬영 화면. 셔터를 누를 때마다 뒤에서 페이지를 자동 인식·펴기 한다.
 /// '완료'를 누르면 만들어진 페이지 목록을 돌려준다.
 class CameraScreen extends StatefulWidget {
-  const CameraScreen({super.key, this.galleryFirst = false});
+  const CameraScreen({super.key, this.galleryFirst = false, this.cardMode = false});
 
   /// 열자마자 갤러리에서 사진 고르기
   final bool galleryFirst;
+
+  /// 명함 모드: 명함 비율 윤곽 안내, 한 장 찍으면(또는 한 장 고르면) 그 한 장만 돌려주고 바로 닫힌다.
+  final bool cardMode;
 
   @override
   State<CameraScreen> createState() => _CameraScreenState();
@@ -177,10 +182,48 @@ class _CameraScreenState extends State<CameraScreen> {
       if (mounted) setState(() => _flashEffect = false);
     });
     _process(file.path, deleteAfter: true);
+    if (widget.cardMode) _finishCard();
+  }
+
+  /// 명함 모드: 인식이 끝나면 명함 모양에 가장 가까운 한 장만 남겨 돌려준다.
+  bool _cardDone = false;
+  Future<void> _finishCard() async {
+    await _queue;
+    if (!mounted || _cardDone) return;
+    if (_pages.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('명함을 찾지 못했습니다. 어두운 바탕에 놓고 다시 찍어 보세요')));
+      return;
+    }
+    final sizes = <(double, double)>[];
+    for (final p in _pages) {
+      try {
+        final d = await ui.ImageDescriptor.encoded(await ui.ImmutableBuffer.fromUint8List(p.jpg));
+        sizes.add((d.width.toDouble(), d.height.toDouble()));
+        d.dispose();
+      } catch (_) {
+        sizes.add((0, 0));
+      }
+    }
+    if (!mounted || _cardDone) return;
+    final keep = _pages[pickCardIndex(sizes).clamp(0, _pages.length - 1)];
+    _pages
+      ..clear()
+      ..add(keep);
+    _cardDone = true;
+    Navigator.pop(context, _pages);
   }
 
   /// 갤러리에서 사진 여러 장 불러오기 → 찍은 사진과 똑같이 자동 인식·펴기
   Future<void> _pickFromGallery() async {
+    if (widget.cardMode) {
+      final f = await VaultAuth.external(() => ImagePicker().pickImage(source: ImageSource.gallery, requestFullMetadata: false));
+      if (f == null || !mounted) return;
+      _process(f.path, deleteAfter: false);
+      _finishCard();
+      return;
+    }
     final picked = await VaultAuth.external(() => ImagePicker().pickMultiImage(requestFullMetadata: false));
     for (final f in picked) {
       _process(f.path, deleteAfter: false);
@@ -211,7 +254,8 @@ class _CameraScreenState extends State<CameraScreen> {
         // 한 장이 실패해도 다음 장은 계속 (예: 읽을 수 없는 형식)
         if (mounted) {
           ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('사진 한 장을 처리하지 못했습니다: $e')));
+              .showSnackBar(const SnackBar(content: Text('사진 한 장을 처리하지 못했습니다. 다른 사진으로 다시 해 보세요')));
+          debugPrint('사진 처리 실패: $e');
         }
       } finally {
         if (deleteAfter) File(path).delete().ignore();
@@ -365,7 +409,9 @@ class _CameraScreenState extends State<CameraScreen> {
                               child: Stack(fit: StackFit.expand, children: [
                               CameraPreview(c),
                               // 문서를 맞추는 네모 점선 안내 (윤곽을 찾으면 윤곽으로 바뀐다)
-                              if (_live == null)
+                              if (widget.cardMode)
+                                IgnorePointer(child: CustomPaint(painter: _CardGuidePainter(found: _live != null)))
+                              else if (_live == null)
                                 const IgnorePointer(child: CustomPaint(painter: _GuidePainter())),
                               if (_live != null)
                                 IgnorePointer(
@@ -405,10 +451,13 @@ class _CameraScreenState extends State<CameraScreen> {
                           ),
               ),
             ),
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('셔터만 누르세요 · 여러 장도 한 번에 · 화면을 누르면 초점',
-                  style: TextStyle(color: Colors.white70, fontSize: 12)),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                  widget.cardMode
+                      ? '명함 촬영 · 명함을 윤곽 안에 맞추고 셔터 · 찍으면 바로 연락처 화면으로'
+                      : '셔터만 누르세요 · 여러 장도 한 번에 · 화면을 누르면 초점',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12)),
             ),
             // 아래 줄: [갤러리] [셔터] [찍은 페이지 = 완료]  (삼성 카메라 배치)
             Padding(
@@ -572,6 +621,31 @@ class _GuidePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_GuidePainter old) => false;
+}
+
+/// 명함 모드 안내: 가운데 명함 비율 사각형, 바깥은 어둡게. 윤곽을 찾으면 민트색.
+class _CardGuidePainter extends CustomPainter {
+  const _CardGuidePainter({required this.found});
+
+  final bool found;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final g = cardGuideRect(size.width, size.height);
+    final r = RRect.fromRectAndRadius(Rect.fromLTWH(g.left, g.top, g.width, g.height), const Radius.circular(12));
+    canvas.drawPath(
+        Path.combine(PathOperation.difference, Path()..addRect(Offset.zero & size), Path()..addRRect(r)),
+        Paint()..color = Colors.black.withValues(alpha: .35));
+    canvas.drawRRect(
+        r,
+        Paint()
+          ..color = found ? const Color(0xFF4FE3C1) : Colors.white.withValues(alpha: .85)
+          ..strokeWidth = 2.5
+          ..style = PaintingStyle.stroke);
+  }
+
+  @override
+  bool shouldRepaint(_CardGuidePainter old) => old.found != found;
 }
 
 /// 실시간 종이 윤곽. [progress] 0~1이면 자동 촬영까지 남은 정도를 함께 보여 준다 (음수면 표시 안 함).
