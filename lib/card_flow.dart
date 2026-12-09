@@ -80,9 +80,9 @@ Future<({bool saved, bool ocrChanged})> cardFromPages(
     if (lines.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(targets.length > 1
-              ? '${n + 1}번째 페이지에서 글자를 찾지 못했습니다'
-              : '글자를 찾지 못했습니다. 밝은 곳에서 명함이 꽉 차게 다시 찍어 보세요')));
-      continue;
+              ? '${n + 1}번째 페이지에서 글자를 찾지 못했습니다. 직접 입력해 주세요'
+              : '글자를 찾지 못했습니다. 칸에 직접 입력해 주세요')));
+      // 글자를 못 읽어도 빈 칸으로 열어 사용자가 직접 입력할 수 있게 한다
     }
     final r = await Navigator.push<CardResult>(
       context,
