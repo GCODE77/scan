@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:ota_update/ota_update.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
@@ -15,6 +14,9 @@ import 'theme.dart';
 
 const kCopyright = '© 2026 GLORY KIM. All rights reserved.';
 const _releasesPage = 'https://github.com/GCODE77/scan/releases/latest';
+
+/// 공유 글 맨 위에 넣는 소개 페이지(아이콘 미리보기가 뜬다)
+const kShareLink = 'https://gcode77.github.io/scan/';
 
 /// 다른 사람에게 알려 줄 앱 받는 곳. 누르면 최신 APK 가 바로 내려받아진다.
 /// (릴리스에 올리는 파일 이름이 늘 BookScan.apk 여야 이 주소가 맞는다)
@@ -38,31 +40,20 @@ class Updater {
   /// 이 앱을 다른 사람에게 소개하고 받을 곳(GitHub 최신 릴리스)을 보낸다. 카카오톡·문자·메일 등 공유 창이 열린다.
   static Future<void> shareApp() async {
     final v = await currentVersion();
-    // 공유 창과 받는 쪽에 앱 아이콘이 보이도록 아이콘 그림을 같이 보낸다. 실패하면 글만 보낸다.
-    final files = <XFile>[];
-    try {
-      final data = await rootBundle.load('assets/icon/icon_full.png');
-      final dir = await getTemporaryDirectory();
-      final f = File('${dir.path}/BookScan_icon.png');
-      await f.writeAsBytes(data.buffer.asUint8List(), flush: true);
-      files.add(XFile(f.path, mimeType: 'image/png'));
-    } catch (e) {
-      debugPrint('아이콘 준비 실패: $e');
-    }
+    // 그림을 같이 보내면 카카오톡이 글을 빼 버리므로 글만 보낸다.
+    // 첫 주소(소개 페이지)가 아이콘이 있는 미리보기 카드로 뜬다.
     await SharePlus.instance.share(ShareParams(
-      files: files.isEmpty ? null : files,
       subject: '북스캔 앱 소개',
-      text: '북스캔 v$v — 휴대폰으로 책·문서 스캔\n'
-          '\n'
-          '책이나 서류를 찍으면 스캐너로 스캔한 것처럼 반듯하게 펴 주는 안드로이드 앱이에요.\n'
-          '• 연속 촬영, 굴곡·양면 자동 펴기, 윤곽 수정(확대·자석)\n'
-          '• 한국어·영어 글자 인식(OCR), 검색되는 PDF\n'
-          '• PDF·JPG·PNG·TXT·워드·긴 사진으로 한 번에 저장·공유\n'
-          '• 빛반사·그림자·기울기 보정, 배경 제거, 영역 자르기\n'
-          '• 모든 처리는 폰 안에서 (오프라인), 새 버전은 앱이 알려 줘요\n'
-          '\n'
-          '받기: $kAppLink\n'
-          '(설치할 때 "출처를 알 수 없는 앱 설치 허용"이 필요해요)',
+      text: [
+        '북스캔 v$v - 책, 서류, 명함 스캐너',
+        '',
+        '앱 소개와 받기:',
+        kShareLink,
+        '',
+        '바로 받기 (APK):',
+        kAppLink,
+        '(설치할 때 "출처를 알 수 없는 앱 설치 허용"이 필요해요)',
+      ].join('\n'),
     ));
   }
 
